@@ -1,0 +1,40 @@
+name: Contract
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Set up PHP
+        run: sudo apt-get update && sudo apt-get install -y php-cli php-sqlite3
+      - run: npm ci
+      - run: npm run build
+      - run: node tests/widget-build.cjs
+      - run: node tests/admin.cjs
+      - run: node --test tests/rotation.cjs
+      - run: python -m pip install -r python/requirements.txt
+      - run: python tests/contract.py php
+      - run: python tests/contract.py node
+      - run: python tests/contract.py python
+      - run: mvn -B -f java/pom.xml package
+      - run: python tests/contract.py java
+      - run: mkdir -p var && (cd go && go build -o ../var/dino-go .)
+      - run: python tests/contract.py go

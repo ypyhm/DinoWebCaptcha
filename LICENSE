@@ -1,0 +1,36 @@
+DinoWebCaptcha Noncommercial Software License 1.0
+
+Copyright (c) 2026 DinoCaptcha contributors
+
+1. Permission. Subject to the conditions below, the copyright holders grant
+   permission to use, reproduce, modify, and redistribute this project, in
+   source or compiled form, solely for noncommercial purposes.
+
+2. Commercial use is prohibited under this license. A use is commercial if it
+   is primarily intended for commercial advantage or monetary compensation,
+   including incorporating the software into a paid product or service,
+   providing it as a paid hosted service, or using it to support commercial
+   operations. Commercial use requires separate written permission from the
+   applicable copyright holders.
+
+3. Attribution. Whenever you redistribute the software or make it available
+   to others as part of a service, credit DinoWebCaptcha and give the original
+   project URL (https://github.com/ypyhm/DinoWebCaptcha) in a reasonably visible
+   place, such as accompanying documentation or a credits page. Include this
+   license and retain the original copyright and attribution notices in all
+   copies and substantial portions of the software you redistribute.
+
+4. Marking changes. If you redistribute or make available a modified version,
+   clearly identify it as modified and provide a brief description of your
+   changes in the accompanying documentation or a change log. Retain any
+   existing notices identifying prior modifications. Your modifications do
+   not remove these conditions from the portions covered by this license.
+
+5. Scope. This license covers the project material released under it.
+   Third-party components remain subject to their respective licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM OR IN
+CONNECTION WITH THE SOFTWARE OR ITS USE.

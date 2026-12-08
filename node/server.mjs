@@ -1,0 +1,322 @@
+import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync, mkdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
+import { isIP } from 'node:net';
+import { resolve, dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { makeBoard, matches } from './boards.mjs';
+
+const secret = process.env.DINO_SECRET ?? '';
+if (Buffer.byteLength(secret) < 32) throw new Error('DINO_SECRET must contain at least 32 bytes');
+const config = JSON.parse(readFileSync(new URL('../shared/protocol.json', import.meta.url)));
+const path = resolve(process.env.DINO_DB ?? 'var/node.sqlite');
+mkdirSync(dirname(path), {recursive: true, mode: 0o700});
+const db = new DatabaseSync(path);
+db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
+db.exec(readFileSync(new URL('../shared/schema.sql', import.meta.url), 'utf8'));
+const query = (sql, ...args) => db.prepare(sql).get(...args);
+const run = (sql, ...args) => db.prepare(sql).run(...args);
+const sha = value => createHash('sha256').update(value).digest();
+const widgetPath = fileURLToPath(new URL('../web/generations.cjs', import.meta.url));
+const fail = (status, message) => Object.assign(new Error(message), {status});
+const tokenPattern = /^[a-f0-9]{64}$/;
+function sessionId(data) {
+    if (typeof data.id !== 'string' || !tokenPattern.test(data.id)) throw fail(400, 'invalid_id');
+    return data.id;
+}
+function bytes(value) {
+    if (typeof value !== 'string' || value.length > 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
+    return Buffer.from(value, 'base64');
+}
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v3|${stage}|${direction}|${id}|${nonce}`);
+function parity(data, inverse) {
+    const output = Buffer.alloc(data.length);
+    const half = Math.ceil(data.length / 2);
+    for (let i = 0; i < data.length; i++) {
+        const j = (i >> 1) + (i % 2) * half;
+        output[inverse ? i : j] = data[inverse ? j : i];
+    }
+    return output;
+}
+function layer(key, id, index, context, iv, data, decrypt) {
+    const first = parseInt(id.slice(0, 2), 16) & 7;
+    const other = parseInt(id.slice(2, 4), 16) % 7;
+    const profile = index === 0 ? first : other + Number(other >= first);
+    const associated = Buffer.concat([context, Buffer.from(`|${index}|${profile}`)]);
+    const length = profile & 1 ? 32 : 16;
+    const material = createHmac(profile & 2 ? 'sha512' : 'sha256', key).update(associated).digest().subarray(0, length);
+    return crypt(material, associated, iv, data, decrypt, Boolean(profile & 4));
+}
+function crypt(key, associated, iv, data, decrypt, shuffle = false) {
+    const algorithm = `aes-${key.length * 8}-gcm`;
+    if (decrypt) {
+        if (data.length <= 16 || iv.length !== 12) throw Error();
+        if (shuffle) data = parity(data, true);
+        const cipher = createDecipheriv(algorithm, key, iv);
+        cipher.setAAD(associated);
+        cipher.setAuthTag(data.subarray(-16));
+        return Buffer.concat([cipher.update(data.subarray(0, -16)), cipher.final()]);
+    }
+    const cipher = createCipheriv(algorithm, key, iv);
+    cipher.setAAD(associated);
+    const result = Buffer.concat([cipher.update(data), cipher.final(), cipher.getAuthTag()]);
+    return shuffle ? parity(result, false) : result;
+}
+function open(stage, id, key, envelope) {
+    try {
+        const iv = bytes(envelope.iv);
+        const cipher = bytes(envelope.data);
+        const context = aad(stage, 'request', id);
+        const packed = id ? layer(key, id, 1, context, iv, cipher, true) : crypt(key, context, iv, cipher, true);
+        const clear = id ? layer(key, id, 0, context, packed.subarray(0, 12), packed.subarray(12), true) : packed;
+        const data = JSON.parse(clear);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error();
+        return data;
+    } catch {
+        throw fail(400, 'invalid_envelope');
+    }
+}
+function seal(stage, id, key, requestIv, data) {
+    const iv = randomBytes(12);
+    const context = aad(stage, 'response', id, requestIv);
+    const clear = Buffer.from(JSON.stringify(data));
+    let body;
+    if (id) {
+        const inner = randomBytes(12);
+        body = layer(key, id, 1, context, iv, Buffer.concat([inner, layer(key, id, 0, context, inner, clear, false)]), false);
+    } else body = crypt(key, context, iv, clear, false);
+    return {v: config.version, iv: iv.toString('base64'), data: body.toString('base64')};
+}
+function protectedRequest(stage, input, now, request) {
+    if (stage === 'init') {
+        const id = input.generation;
+        if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) throw fail(409, 'generation_expired');
+        const row = query('SELECT private_key FROM js_transport_keys_v3 WHERE generation=?', id);
+        if (!row) throw fail(409, 'generation_expired');
+        let key;
+        try {
+            const publicKey = createPublicKey({key: bytes(input.client), format: 'der', type: 'spki'});
+            if (publicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw Error();
+            key = diffieHellman({privateKey: createPrivateKey(row.private_key), publicKey});
+        } catch {
+            throw fail(400, 'invalid_envelope');
+        }
+        const data = {...open(stage, id, key, input), generation: id};
+        return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
+    }
+    const id = stage === 'token' ? '' : sessionId(input);
+    if (stage === 'token' && !timingSafeEqual(sha(request.headers.authorization ?? ''), sha('Bearer ' + secret))) {
+        throw fail(401, 'unauthorized');
+    }
+    const key = stage === 'token' ? sha('dino-token-v1|' + secret) :
+        query('SELECT key FROM challenges WHERE id=? AND expires>?', id, now)?.key;
+    if (!key) throw fail(409, 'challenge_unavailable');
+    const data = open(stage, id, key, input);
+    return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
+}
+
+function initialize(data, now, ip) {
+    if (!config.modes.includes(data.mode)) throw fail(400, 'invalid_mode');
+    const generation = typeof data.generation === 'string' && /^[a-f0-9]{16}$/.test(data.generation) ?
+        query('SELECT id,retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?', data.generation, now) : null;
+    if (!generation) throw fail(409, 'generation_expired');
+    if (generation.retired !== null) consumeLimit('ip|' + ip.address, now, ip.maximum, ip.retiredWeight);
+    const id = generation.id + randomBytes(24).toString('hex');
+    const key = randomBytes(32);
+    run('INSERT INTO challenges(id, mode, key, expires) VALUES(?,?,?,?)', id, data.mode, key, now + 180);
+    return {id, key: key.toString('base64'), probes: config.environment_probes};
+}
+function recordReputation({source, device}, amount, now) {
+    run('INSERT INTO reputation(subject,score,expires) VALUES(?1,max(0,?3),?4+1200),(?2,max(0,?3),?4+1200) ON CONFLICT(subject) DO UPDATE SET score=max(0,min(16,CASE WHEN reputation.expires>?4 THEN reputation.score+?3 ELSE ?3 END)),expires=CASE WHEN ?3>0 THEN excluded.expires ELSE reputation.expires END', source, device, amount, now);
+}
+
+function issuePuzzle(data, now, id, ip) {
+    const row = query('SELECT mode,key FROM challenges WHERE id=? AND expires>? AND answer IS NULL', id, now);
+    if (!row || !config.modes.includes(row.mode)) throw fail(409, 'challenge_unavailable');
+    const settings = query('SELECT fp_limit,scatter FROM runtime_policy');
+    if (data.phase === 'honey') {
+        return handshake(data, row.key, id, ip.address, now, settings.fp_limit);
+    }
+    const gate = requireGate(data, id, now);
+    const nonce = data.nonce;
+    if (typeof nonce !== 'string' || !/^[0-9a-f]{8}$/.test(nonce) ||
+        (sha(`dino-pow|${id}|${gate.salt}|${nonce}`).readUInt16BE() >>> (16 - gate.difficulty)) !== 0) {
+        recordReputation(gate, 3, now);
+        throw fail(400, 'invalid_proof');
+    }
+    const rgb = row.mode === 'click' ? null : query('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1')?.rgb;
+    const [board, answer] = makeBoard(row.mode, rgb, settings.scatter);
+    const changed = run('UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL', JSON.stringify(answer), id, now);
+    if (!changed.changes) throw fail(409, 'challenge_unavailable');
+    return {mode: row.mode, ...board};
+}
+
+function handshake(data, key, id, address, now, limit) {
+    const {environment, fingerprint} = data;
+    if (!environment || typeof environment !== 'object' || Array.isArray(environment) || Object.keys(environment).length !== config.environment_probes.length ||
+        !config.environment_probes.every(name => typeof environment[name] === 'boolean') ||
+        typeof fingerprint !== 'string' || !tokenPattern.test(fingerprint)) throw fail(400, 'invalid_client_data');
+    const weight = 1 + 3 * Number(environment.webdriver) +
+        Number(!environment.storage && !environment.worker) + Number(!environment.canvas && !environment.webgl);
+    const source = sha(secret + '|reputation|source|' + address).toString('hex');
+    const device = sha(secret + '|reputation|device|' + fingerprint).toString('hex');
+    if (query('SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?', id, now)) throw fail(409, 'challenge_unavailable');
+    consumeLimit('fp|' + fingerprint, now, limit, weight);
+    const proof = createHmac('sha256', key).update('dino-honey|' + id).digest('hex');
+    if (data.website !== '' || typeof data.proof !== 'string' || !tokenPattern.test(data.proof) ||
+        !timingSafeEqual(Buffer.from(proof), Buffer.from(data.proof))) {
+        recordReputation({source, device}, 3, now);
+        throw fail(400, 'invalid_handshake');
+    }
+    const {total} = query('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', source, device, now);
+    const difficulty = Math.min(14, 10 + Math.floor(total / 4) + Number(weight >= 4));
+    const mark = randomBytes(16).toString('hex');
+    const salt = randomBytes(16).toString('hex');
+    if (!run('INSERT INTO challenge_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING', id, mark, salt, difficulty, source, device, id, now).changes) {
+        throw fail(409, 'challenge_unavailable');
+    }
+    return {mark, salt, difficulty};
+}
+
+function requireGate(data, id, now) {
+    const gate = query('SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?', id, now);
+    if (!gate) throw fail(409, 'challenge_unavailable');
+    if (typeof data.mark !== 'string' || !/^[0-9a-f]{32}$/.test(data.mark) ||
+        !timingSafeEqual(Buffer.from(data.mark), Buffer.from(gate.mark))) {
+        recordReputation(gate, 2, now);
+        throw fail(400, 'invalid_handshake');
+    }
+    return gate;
+}
+function verify(data, now, id) {
+    const gate = requireGate(data, id, now);
+    const row = query('DELETE FROM challenges WHERE id=? AND expires>? AND answer IS NOT NULL RETURNING mode,answer', id, now);
+    if (!row) throw fail(409, 'challenge_unavailable');
+    if (!config.modes.includes(row.mode) || !matches(row.mode, JSON.parse(row.answer), data.answer)) {
+        recordReputation(gate, 1, now);
+        throw fail(400, 'incorrect_answer');
+    }
+    const token = randomBytes(32).toString('hex');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        run('INSERT INTO tokens VALUES(?,?)', sha(token).toString('hex'), now + 120);
+        run('UPDATE js_generations SET successes=successes+1 WHERE id=?', id.slice(0, 16));
+        recordReputation(gate, -2, now);
+        db.exec('COMMIT');
+    } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+    }
+    return {token};
+}
+function redeem(data, now) {
+    if (typeof data.token !== 'string' || !tokenPattern.test(data.token)) throw fail(400, 'invalid_token');
+    if (!query('DELETE FROM tokens WHERE hash=? AND expires>? RETURNING hash', sha(data.token).toString('hex'), now)) {
+        throw fail(400, 'invalid_token');
+    }
+    return {valid: true};
+}
+const endpoints = new Map([['/api/init', initialize], ['/api/puzzle', issuePuzzle], ['/api/verify', verify], ['/api/token', redeem]]);
+
+function consumeLimit(value, now, maximum, weight = 1) {
+    if (!weight) return;
+    const minute = Math.floor(now / 60);
+    const expiry = (minute + 1) * 60;
+    const bucket = sha(secret + '|' + value + '|' + minute).toString('hex');
+    const {hits} = query('INSERT INTO limits VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+excluded.hits RETURNING hits', bucket, expiry, weight);
+    if (hits > maximum) throw Object.assign(fail(429, 'rate_limited'), {retry: expiry - now});
+}
+
+function clientRisk(request, now, lookup) {
+    const peer = request.socket.remoteAddress ?? '';
+    const trusted = peer === process.env.DINO_TRUSTED_PROXY;
+    const forwarded = request.headers['x-real-ip'];
+    const address = trusted && typeof forwarded === 'string' && isIP(forwarded) ? forwarded : peer;
+    let country = trusted ? request.headers['x-dino-country'] : null;
+    if (typeof country !== 'string' || !/^[A-Z]{2}$/.test(country) || country === 'XX') country = null;
+    const settings = query('SELECT * FROM runtime_policy');
+    if (!country && settings.ipnet) {
+        const hash = sha(secret + '|geo|' + address).toString('hex');
+        const region = query('SELECT country FROM ip_regions WHERE hash=? AND expires>?', hash, now);
+        country = region?.country;
+        if (!region && lookup) run('INSERT INTO ip_regions(hash,pending_ip,expires) SELECT ?,?,? WHERE (SELECT count(*) FROM ip_regions WHERE pending_ip IS NOT NULL AND expires>?)<100 ON CONFLICT(hash) DO UPDATE SET pending_ip=excluded.pending_ip,country=NULL,expires=excluded.expires WHERE ip_regions.expires<=?',
+            hash, address, now + 300, now, now);
+    }
+    return {address, maximum: country && country !== 'CN' ? settings.outside_limit : settings.ip_limit, retiredWeight: settings.retired_weight};
+}
+
+function json(response, status, data) {
+    response.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
+    response.end(JSON.stringify(data));
+}
+const server = createServer(async (request, response) => {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    const url = (request.url ?? '').split('?')[0];
+    const part = /^\/widget-chunks\/([a-f0-9]{16})\/(b[a-f0-9]{12})\.js$/.exec(url);
+    if (part && request.method === 'GET') {
+        try {
+            const chunk = query('SELECT source FROM active_widget_chunks_v3 WHERE generation=? AND id=?', part[1], part[2]);
+            if (!chunk) return json(response, 404, {error: 'not_found'});
+            response.writeHead(200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, max-age=300, immutable'});
+            return response.end(chunk.source);
+        } catch {
+            return json(response, 503, {error: 'unavailable'});
+        }
+    }
+    if (url === '/widget.js' && request.method === 'GET') {
+        let widget;
+        try {
+            widget = query('SELECT widget FROM current_widget_v3')?.widget;
+            if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
+                {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
+        } catch (error) {
+            console.error('Widget generation failed:', error.stderr?.toString().trim() || error.code || error.name);
+            return json(response, 503, {error: 'unavailable'});
+        }
+        response.writeHead(200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store'});
+        response.end(widget);
+        return;
+    }
+    const handler = endpoints.get(url);
+    if (!handler) return json(response, 404, {error: 'not_found'});
+    if (request.method !== 'POST') {
+        response.setHeader('Allow', 'POST');
+        return json(response, 405, {error: 'method_not_allowed'});
+    }
+    let wrap;
+    try {
+        const chunks = [];
+        let length = 0;
+        for await (const chunk of request.iterator({destroyOnReturn: false})) {
+            length += chunk.length;
+            if (length > 16384) {
+                response.setHeader('Connection', 'close');
+                return json(response, 413, {error: 'body_too_large'});
+            }
+            chunks.push(chunk);
+        }
+        let data;
+        try { data = JSON.parse(Buffer.concat(chunks)); } catch { throw fail(400, 'invalid_json'); }
+        if (!data || typeof data !== 'object' || Array.isArray(data) || data.v !== config.version) throw fail(400, 'invalid_request');
+        const now = Math.floor(Date.now() / 1000);
+        const ip = url !== '/api/token' ? clientRisk(request, now, url === '/api/init') : null;
+        if (ip) {
+            consumeLimit('ip|' + ip.address, now, ip.maximum);
+            const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
+            consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
+        }
+        for (const table of ['challenges', 'tokens', 'limits', 'challenge_gates', 'reputation']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        const secure = protectedRequest(url.slice(5), data, now, request);
+        wrap = secure.wrap;
+        json(response, 200, wrap(url === '/api/init' ? handler(secure.data, now, ip) : handler(secure.data, now, secure.id, ip)));
+    } catch (error) {
+        if (!error.status) console.error(error.name);
+        if (error.retry) response.setHeader('Retry-After', String(error.retry));
+        const failure = {error: error.status ? error.message : 'unavailable'};
+        json(response, error.status ?? 503, wrap ? wrap(failure) : failure);
+    }
+});
+server.listen(Number(process.env.PORT ?? 8081), process.env.HOST ?? '127.0.0.1');

@@ -1,0 +1,156 @@
+'use strict';
+const find = id => document.getElementById(id);
+const status = find('status');
+let secret = '';
+let previewUrls = [];
+const date = value => new Date(value * 1000).toLocaleString();
+const rotationFields = new Set(['rotation_minutes', 'lead_minutes', 'success_limit', 'grace_minutes']);
+const fields = {
+    rotation_minutes: '换代周期（分钟）', lead_minutes: '提前下发（分钟）',
+    success_limit: '每代成功验证上限', grace_minutes: '旧代最短过渡（分钟）',
+    ip_limit: '通用 IP 限流（每分钟）', outside_limit: '中国大陆外限流（每分钟）',
+    fingerprint_limit: '指纹出题限流（每分钟）', retired_weight: '旧代附加限流权重',
+    scatter: '背景打散强度（0–6）', ipnet_per_minute: 'IPNet 请求上限（每分钟）',
+};
+for (const [key, name] of Object.entries(fields)) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.id = key;
+    input.required = true;
+    label.append(name, input);
+    find(rotationFields.has(key) ? 'rotation-fields' : 'risk-fields').append(label);
+}
+const authorizedFetch = (path, method = 'GET', body) =>
+    fetch(path, {method, headers: {Authorization: 'Bearer ' + secret}, body});
+async function request(path, method, body) {
+    const response = await authorizedFetch(path, method, body);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    return data;
+}
+function showGeneration({generation, building, pending, nextAt, limit}) {
+    const detail = generation ? `当前代 ${generation.id} · 成功 ${generation.successes}/${limit} 次 · 创建于 ${date(generation.created)}` : '尚未生成';
+    const next = building ? '正在构建' : pending || (generation && generation.successes >= limit) ? '等待换代' :
+        nextAt ? `计划换代 ${date(nextAt)}` : '启动换代进程或点击立即换代';
+    find('generation').textContent = `${detail} · ${next}`;
+    find('rotate').disabled = building;
+}
+
+function clearPreviews() {
+    for (const url of previewUrls) URL.revokeObjectURL(url);
+    previewUrls = [];
+    find('backgrounds').replaceChildren();
+}
+
+async function load() {
+    const currentSecret = secret;
+    const snapshot = await request('/settings');
+    if (secret !== currentSecret) return;
+    const {settings, backgrounds} = snapshot;
+    for (const key of Object.keys(fields)) find(key).value = settings[key];
+    find('obfuscation').value = settings.obfuscation;
+    find('ipnet_enabled').checked = settings.ipnet_enabled === 1;
+    showGeneration(snapshot);
+    clearPreviews();
+    const list = find('backgrounds');
+    find('background-count').textContent = `已存 ${backgrounds.length}/64 张`;
+    for (const image of backgrounds) {
+        const item = document.createElement('li');
+        const label = document.createElement('p');
+        label.textContent = `背景 #${image.id} · ${date(image.created)}`;
+        const thumbnail = document.createElement('img');
+        thumbnail.alt = `背景 ${image.id} 预览`;
+        thumbnail.width = 300;
+        thumbnail.height = 150;
+        const preview = document.createElement('button');
+        preview.type = 'button';
+        preview.textContent = '预览';
+        preview.onclick = () => run(async () => {
+            const response = await authorizedFetch('/background/' + image.id);
+            if (!response.ok) throw new Error('无法读取题图预览');
+            if (!item.isConnected) return;
+            const blob = await response.blob();
+            if (!item.isConnected) return;
+            const url = URL.createObjectURL(blob);
+            previewUrls.push(url);
+            thumbnail.src = url;
+            preview.replaceWith(thumbnail);
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = '删除';
+        remove.onclick = () => run(async () => {
+            if (!window.confirm('删除这张已上传的题图背景？')) return;
+            await request('/background/' + image.id, 'DELETE');
+            await load();
+        });
+        item.append(label, preview, remove);
+        list.append(item);
+    }
+    find('panel').hidden = false;
+    find('login').hidden = true;
+    find('logout').hidden = false;
+}
+async function run(action) {
+    status.textContent = '处理中…';
+    try {
+        await action();
+        status.textContent = '完成';
+    } catch (error) {
+        status.textContent = error.message;
+    }
+}
+function submit(form, action) {
+    find(form).onsubmit = event => {
+        event.preventDefault();
+        const button = event.currentTarget.querySelector('button');
+        button.disabled = true;
+        run(action).finally(() => { button.disabled = false; });
+    };
+}
+submit('login', async () => {
+    secret = find('secret').value;
+    find('secret').value = '';
+    try { await load(); } catch (error) { secret = ''; throw error; }
+});
+find('logout').onclick = () => {
+    secret = '';
+    clearPreviews();
+    find('panel').hidden = true;
+    find('logout').hidden = true;
+    find('login').hidden = false;
+    status.textContent = '';
+    find('secret').focus();
+};
+async function refreshGeneration() {
+    if (!secret || find('panel').hidden) return;
+    const currentSecret = secret;
+    const generation = await request('/generation');
+    if (secret === currentSecret && !find('panel').hidden) showGeneration(generation);
+}
+find('refresh').onclick = () => run(refreshGeneration);
+setInterval(() => refreshGeneration().catch(() => {}), 5000);
+submit('settings', async () => {
+    const fieldsInput = Object.fromEntries(Object.keys(fields).map(key => [key, Number(find(key).value)]));
+    await request('/settings', 'POST', JSON.stringify({...fieldsInput, obfuscation: find('obfuscation').value,
+        ipnet_enabled: Number(find('ipnet_enabled').checked), ipnet_noncommercial: find('noncommercial').checked}));
+    await load();
+});
+find('rotate').onclick = () => run(async () => {
+    await request('/rotate', 'POST');
+    await refreshGeneration();
+});
+submit('upload', async () => {
+    const file = find('upload').querySelector('input');
+    await request('/background', 'POST', file.files[0]);
+    file.value = '';
+    await load();
+});
+submit('generate', async () => {
+    const [key, prompt] = find('generate').querySelectorAll('input');
+    const payload = {key: key.value, prompt: prompt.value};
+    key.value = '';
+    await request('/generate', 'POST', JSON.stringify(payload));
+    await load();
+});

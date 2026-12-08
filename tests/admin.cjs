@@ -1,0 +1,86 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {once} = require('node:events');
+const {randomBytes} = require('node:crypto');
+const {mkdtempSync, readFileSync, rmSync} = require('node:fs');
+const {createServer} = require('node:net');
+const {tmpdir} = require('node:os');
+const {join} = require('node:path');
+const {DatabaseSync} = require('node:sqlite');
+const {PNG} = require('pngjs');
+const {createLookup, publicIp} = require('../admin/ipnet.cjs');
+
+async function verify() {
+    const directory = mkdtempSync(join(tmpdir(), 'dino-admin-'));
+    const dbPath = join(directory, 'test.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(readFileSync(join(__dirname, '../shared/schema.sql'), 'utf8'));
+    const holder = createServer().listen(0, '127.0.0.1');
+    await once(holder, 'listening');
+    const {port} = holder.address();
+    await new Promise(resolve => holder.close(resolve));
+    const secret = randomBytes(32).toString('hex');
+    const child = spawn(process.execPath, [join(__dirname, '../admin/server.cjs')], {
+        env: {...process.env, DINO_DB: dbPath, DINO_ADMIN_PORT: String(port), DINO_ADMIN_SECRET: secret},
+        stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    try {
+        await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw Error('Admin exited'); })]);
+        const base = 'http://127.0.0.1:' + port;
+        const call = (path, method, body) => fetch(base + path, {method, body, headers: {Authorization: 'Bearer ' + secret}});
+        assert.equal((await fetch(base + '/settings')).status, 401);
+        assert.equal((await call('/settings', 'POST', JSON.stringify({ipnet_enabled: 1}))).status, 400);
+        assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,
+            obfuscation: 'light', outside_limit: 7, scatter: 4}))).status, 200);
+        const settings = db.prepare('SELECT * FROM runtime_policy').get();
+        assert.equal(settings.lifetime, 900);
+        assert.equal(settings.outside_limit, 7);
+        assert.equal(settings.scatter, 4);
+        assert.equal(db.prepare("SELECT rotation_request FROM configuration").get().rotation_request, 1);
+        const png = new PNG({width: 64, height: 32});
+        png.data.fill(255);
+        const upload = await call('/background', 'POST', PNG.sync.write(png));
+        assert.equal(upload.status, 201);
+        const {id} = await upload.json();
+        assert.equal(db.prepare('SELECT length(rgb) AS n FROM backgrounds WHERE id=?').get(id).n, 135000);
+        const preview = await call('/background/' + id, 'GET');
+        assert.equal(preview.status, 200);
+        assert.equal(preview.headers.get('content-type'), 'image/png');
+        const image = PNG.sync.read(Buffer.from(await preview.arrayBuffer()));
+        assert.equal(image.width, 300);
+        assert.equal(image.height, 150);
+        assert.equal((await fetch(base + '/background/' + id)).status, 401);
+        assert.equal((await call('/background/' + id, 'DELETE')).status, 200);
+        assert.equal((await call('/background/' + id, 'GET')).status, 404);
+    } finally {
+        child.kill();
+        await once(child, 'exit');
+    }
+
+    try {
+        assert.equal(publicIp('203.0.113.7'), null);
+        assert.equal(publicIp('::ffff:127.0.0.1'), null);
+        assert.equal(publicIp('8.8.8.8'), '8.8.8.8');
+        const now = Math.floor(Date.now() / 1000);
+        db.exec("UPDATE configuration SET ipnet_enabled=1");
+        const queue = db.prepare('INSERT INTO ip_regions(hash,pending_ip,expires) VALUES(?,?,?)');
+        queue.run('first', '8.8.8.8', now + 300);
+        queue.run('second', '9.9.9.9', now + 300);
+        let calls = 0;
+        const lookup = createLookup(db, async () => {
+            calls++;
+            return new Response('', {status: 429, headers: {'Retry-After': '420'}});
+        });
+        await lookup();
+        await lookup();
+        assert.equal(calls, 1);
+        assert.equal(db.prepare("SELECT pending_ip FROM ip_regions WHERE hash='first'").get().pending_ip, null);
+        assert.ok(db.prepare("SELECT expires FROM limits WHERE bucket='ipnet-global'").get().expires >= now + 420);
+        console.log('Admin authentication, settings, image upload, and IPNet cooldown passed.');
+    } finally {
+        db.close();
+        rmSync(directory, {recursive: true, force: true});
+    }
+}
+verify().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DinoCaptcha 管理</title>
+<style>
+:root{color-scheme:light;font:16px/1.5 system-ui,sans-serif;color:#17283e;background:#f3f7fb}
+body{max-width:68rem;margin:2rem auto;padding:0 1rem}
+h1,h2,h3,p{margin:0} h1,h2,h3{line-height:1.2}
+header,.actions{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+section,#login{background:white;margin:1rem 0;padding:1.2rem;border:1px solid #c8d5e4;border-radius:.7rem}
+section h2,#generation{margin-bottom:.8rem}
+form{display:grid;gap:.8rem}
+fieldset{min-width:0;margin:0;padding:.8rem;border:1px solid #c8d5e4;border-radius:.45rem}
+legend{font-weight:600;padding:0 .35rem}
+label{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}
+input,select,button{font:inherit}
+input,select{min-width:0;max-width:100%;padding:.35rem;border:1px solid #879ab3;border-radius:.25rem}
+button{justify-self:start;cursor:pointer;padding:.35rem .75rem;border:1px solid #879ab3;background:#f7faff;color:inherit;border-radius:.3rem}
+button[type=submit],#rotate{background:#174876;color:#fff;border-color:#174876}
+button:disabled{opacity:.5;cursor:wait}
+.fields{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
+.fields label{justify-content:space-between} .fields input{width:5.5rem}
+#status:not(:empty){margin:.75rem 0;padding:.55rem .75rem;background:#e4eef9;border-radius:.3rem;white-space:pre-wrap}
+#backgrounds{list-style:none;padding:0;display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
+#backgrounds li{padding:.65rem;border:1px solid #d3deea;border-radius:.35rem}
+#backgrounds img{width:100%;height:auto;display:block;border-radius:.25rem;margin:.4rem 0}
+[hidden]{display:none!important}
+</style>
+<main>
+<header><h1>DinoWebCaptcha 管理</h1><button id="logout" type="button" hidden>退出</button></header>
+<form id="login"><label>管理密钥 <input type="password" id="secret" required autocomplete="current-password"></label><button>读取配置</button></form>
+<p id="status" role="status"></p>
+<div id="panel" hidden>
+<section><h2>JS 换代</h2>
+<p id="generation" aria-live="polite"></p>
+<div class="actions"><button id="rotate" type="button">立即换代</button><button id="refresh" type="button">刷新状态</button></div>
+</section>
+<section><h2>运行配置</h2>
+<form id="settings">
+<fieldset><legend>周期和混淆</legend><div class="fields" id="rotation-fields"></div>
+<label>混淆配置 <select id="obfuscation"><option value="original">原版</option><option value="light">轻量</option></select></label></fieldset>
+<fieldset><legend>风控与题图</legend><div class="fields" id="risk-fields"></div>
+<label><input type="checkbox" id="ipnet_enabled">启用 IPNet 免费地区查询</label>
+<label><input type="checkbox" id="noncommercial">确认仅用于非商用，并允许发送访客公网 IP</label></fieldset>
+<button>保存配置</button>
+</form></section>
+<section><h2>题图背景</h2>
+<form id="upload"><label>本地 PNG 或 JPEG <input type="file" accept="image/png,image/jpeg" required></label><button>上传背景</button></form>
+<hr>
+<form id="generate"><label>智谱图像 API Key <input type="password" placeholder="留空使用服务端配置"></label>
+<label>图像提示词 <input type="text" maxlength="300" placeholder="可选"></label><button>生成一张背景</button></form>
+<p id="background-count"></p><ul id="backgrounds"></ul>
+</section>
+</div>
+</main>
+<script src="/panel.js" defer></script>
+</html>

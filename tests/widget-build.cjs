@@ -1,0 +1,65 @@
+const assert = require('node:assert/strict');
+const {createDecipheriv, createHash} = require('node:crypto');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {runInNewContext, Script} = require('node:vm');
+const {targetBytes} = require('../web/size-profile.json');
+
+const root = join(__dirname, '../var/widget-build');
+const asset = readFileSync(join(root, 'widget.js'), 'utf8');
+const manifest = /\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}"\}/.exec(asset);
+assert.ok(manifest);
+assert.doesNotMatch(asset, /\/\* Size alignment|[ \t]{1000,}/);
+const {key, blocks, generation} = JSON.parse(manifest[0]);
+const sha256 = data => createHash('sha256').update(data).digest('hex');
+const aes = Buffer.from(sha256(Buffer.from(key, 'hex')), 'hex');
+assert.ok(blocks.length >= 5 && blocks.length <= 8);
+const ids = new Set(blocks.map(({id}) => id));
+assert.equal(ids.size, blocks.length);
+const registrations = new Map();
+let size = Buffer.byteLength(asset);
+const window = {
+    __DINO_REGISTER_PART__(id, payload, peer, hash) {
+        assert.ok(ids.has(id) && !registrations.has(id));
+        registrations.set(id, {payload, peer, hash});
+    }
+};
+for (const block of blocks) {
+    assert.equal(block.data, undefined);
+    const file = readFileSync(join(root, 'widget-chunks', generation, block.id + '.js'), 'utf8');
+    size += Buffer.byteLength(file);
+    const encoded = /^"use strict";\n"([A-Za-z0-9+/]+={0,2})";\n$/.exec(file);
+    assert.ok(encoded);
+    const encrypted = Buffer.from(encoded[1], 'base64');
+    const decipher = createDecipheriv('aes-256-gcm', aes, encrypted.subarray(0, 12));
+    decipher.setAuthTag(encrypted.subarray(-16));
+    const code = Buffer.concat([decipher.update(encrypted.subarray(12, -16)), decipher.final()]).toString();
+    assert.equal(sha256(code), block.hash);
+    runInNewContext(code, {window}, {timeout: 1000});
+}
+
+const seen = new Set();
+const groups = [];
+let shell;
+let id = blocks[0].id;
+for (const _ of blocks) {
+    assert.ok(!seen.has(id));
+    seen.add(id);
+    const {peer, hash, payload} = registrations.get(id);
+    assert.equal(sha256(registrations.get(peer).payload), hash);
+    const parsed = JSON.parse(payload);
+    assert.equal(typeof parsed.groups.widget, 'string');
+    groups.push(parsed.groups.widget);
+    if (parsed.shells.widget) {
+        assert.equal(shell, undefined);
+        shell = parsed.shells.widget;
+    }
+    id = peer;
+}
+assert.equal(id, blocks[0].id);
+assert.ok(shell);
+const assembled = shell[0] + '{' + groups.join(',\n') + '}' + shell[1];
+assert.doesNotMatch(assembled, /DINO_MESSAGE_LAYERS|DINO_TRANSPORT_PUBLIC_KEY|BEGIN PRIVATE KEY/);
+assert.doesNotThrow(() => new Script(assembled));
+assert.ok(size <= targetBytes);
+console.log(`Verified loader and ${blocks.length} encrypted JS files (${size} bytes total).`);
