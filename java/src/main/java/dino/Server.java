@@ -127,7 +127,7 @@ public final class Server {
     }
 
     private static byte[] decode(String value) {
-        if (value.length() > 1024) throw new IllegalArgumentException("Oversized input");
+        if (value.length() > 4096) throw new IllegalArgumentException("Oversized input");
         byte[] raw = Base64.getDecoder().decode(value);
         if (!b64(raw).equals(value)) throw new IllegalArgumentException("Invalid Base64");
         return raw;
@@ -183,7 +183,7 @@ public final class Server {
     }
 
     private static String aad(String stage, String direction, String id, String nonce) {
-        return String.join("|", "dino-v5", stage, direction, id, nonce);
+        return String.join("|", "dino-v6", stage, direction, id, nonce);
     }
 
     private static JsonElement parse(byte[] body) throws IOException {
@@ -210,7 +210,7 @@ public final class Server {
         if (stage.equals("init")) {
             id = text(data, "generation");
             if (!GEN.matcher(id).matches()) throw new ApiError(409, "generation_expired");
-            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", id);
+            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v6 WHERE generation=?", id);
                  var row = query.executeQuery()) {
                 if (!row.next()) throw new ApiError(409, "generation_expired");
                 key = bootstrapKey(row.getString(1), text(data, "client"));
@@ -376,17 +376,32 @@ public final class Server {
     }
 
     private Map<String, ?> handshake(Connection db, Envelope envelope, long now, String ip, int fpLimit) throws Exception {
-        String fp = text(envelope.data, "fingerprint");
-        var environment = envelope.data.get("environment");
-        if (!ID.matcher(fp).matches() || environment == null || !environment.isJsonObject() || environment.getAsJsonObject().size() != protocol.environment_probes.size()) {
+        var items = envelope.data.get("items");
+        if (items == null || !items.isJsonObject() || items.getAsJsonObject().size() != protocol.environment_probes.size() + 1) {
             throw new ApiError(400, "invalid_client_data");
         }
-        for (String name : protocol.environment_probes) {
-            var value = environment.getAsJsonObject().get(name);
-            if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
-                throw new ApiError(400, "invalid_client_data");
+        var names = new ArrayList<>(protocol.environment_probes);
+        names.add("fingerprint");
+        var signals = new JsonObject();
+        try {
+            for (String name : names) {
+                String value = text(items.getAsJsonObject(), name);
+                if (value.length() > 128) throw new IllegalArgumentException();
+                byte[] packet = decode(value);
+                if (packet.length <= 28) throw new IllegalArgumentException();
+                String context = "dino-v6|environment|" + envelope.id + "|" + name;
+                byte[] clear = layer(Cipher.DECRYPT_MODE, envelope.key, envelope.id, 0, context,
+                        Arrays.copyOfRange(packet, 0, 12), Arrays.copyOfRange(packet, 12, packet.length));
+                var decoded = JsonParser.parseString(new String(clear, StandardCharsets.UTF_8));
+                if (!decoded.isJsonPrimitive() || (name.equals("fingerprint")
+                        ? !decoded.getAsJsonPrimitive().isString() || !ID.matcher(decoded.getAsString()).matches()
+                        : !decoded.getAsJsonPrimitive().isBoolean())) throw new IllegalArgumentException();
+                signals.add(name, decoded);
+            }
+        } catch (GeneralSecurityException | RuntimeException e) {
+            throw new ApiError(400, "invalid_client_data");
         }
-        var signals = environment.getAsJsonObject();
+        String fp = signals.get("fingerprint").getAsString();
         int weight = 1 + (signals.get("webdriver").getAsBoolean() ? 3 : 0)
                 + (!signals.get("storage").getAsBoolean() && !signals.get("worker").getAsBoolean() ? 1 : 0)
                 + (!signals.get("canvas").getAsBoolean() && !signals.get("webgl").getAsBoolean() ? 1 : 0);
@@ -527,6 +542,14 @@ public final class Server {
             for (String table : List.of("challenges", "tokens", "limits", "hashwx_gates", "reputation")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
             var request = protect(db, stage, body, now, exchange.getRequestHeaders().getFirst("Authorization"));
             try {
+                if (stage.equals("puzzle") || stage.equals("verify")) {
+                    int weight = 1;
+                    try (var query = prepare(db, "SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?",
+                            request.id, text(request.data, "mark"), now); var row = query.executeQuery()) {
+                        if (row.next() && !row.getString(1).equals(digest(secret + "|reputation|source|" + risk.ip))) weight = 3;
+                    }
+                    limit(db, "session|" + request.id, now, 12, weight);
+                }
                 Map<String, ?> result = switch (stage) {
                     case "init" -> initialize(db, request.data, now, risk);
                     case "puzzle" -> puzzle(db, request, now, risk);
@@ -542,7 +565,7 @@ public final class Server {
     }
 
     private byte[] widget() throws Exception {
-        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v5"); var row = query.executeQuery()) {
+        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v6"); var row = query.executeQuery()) {
             if (row.next()) return utf8(row.getString(1));
         }
         var process = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/generations.cjs").toString(), database.toString())

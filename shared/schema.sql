@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS js_generations (
   successes INTEGER NOT NULL DEFAULT 0,
   widget TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS js_transport_keys_v5 (
+CREATE TABLE IF NOT EXISTS js_transport_keys_v6 (
   generation TEXT PRIMARY KEY, private_key TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS js_active_generation ON js_generations((1)) WHERE retired IS NULL;
@@ -65,16 +65,16 @@ CREATE TABLE IF NOT EXISTS widget_delivery (
   salt TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS widget_delivery_expiry ON widget_delivery(expires);
-CREATE TABLE IF NOT EXISTS widget_protected_generations_v5 (generation TEXT PRIMARY KEY);
-CREATE VIEW IF NOT EXISTS current_widget_v5 AS
+CREATE TABLE IF NOT EXISTS widget_protected_generations_v6 (generation TEXT PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS current_widget_v6 AS
  SELECT g.widget FROM js_generations g CROSS JOIN runtime_policy p
  WHERE g.retired IS NULL AND g.created+p.lifetime-p.lead>CAST(strftime('%s','now') AS INTEGER)
    AND g.successes<p.successes AND p.rotation_request=p.rotation_applied
-   AND EXISTS (SELECT 1 FROM widget_protected_generations_v5 k WHERE k.generation=g.id)
+   AND EXISTS (SELECT 1 FROM widget_protected_generations_v6 k WHERE k.generation=g.id)
    AND EXISTS (SELECT 1 FROM js_chunks c WHERE c.generation=g.id);
-CREATE VIEW IF NOT EXISTS protected_widget_chunks_v5 AS
+CREATE VIEW IF NOT EXISTS protected_widget_chunks_v6 AS
  SELECT c.generation,c.id,c.source FROM js_chunks c
- JOIN js_generations g ON g.id=c.generation JOIN widget_protected_generations_v5 k ON k.generation=g.id CROSS JOIN runtime_policy
+ JOIN js_generations g ON g.id=c.generation JOIN widget_protected_generations_v6 k ON k.generation=g.id CROSS JOIN runtime_policy
  WHERE coalesce(g.retired,g.created+lifetime)>CAST(strftime('%s','now') AS INTEGER);
 CREATE TABLE IF NOT EXISTS backgrounds (id INTEGER PRIMARY KEY, rgb BLOB NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ip_regions (

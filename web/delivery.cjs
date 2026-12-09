@@ -8,7 +8,7 @@ function delivery(db, generation, salt, nonce) {
     const error = (status, code) => ({status, body: {error: code}});
     if (!/^[0-9a-f]{16}$/.test(generation)) return error(404, 'not_found');
     const now = Math.floor(Date.now() / 1000);
-    const exists = db.prepare('SELECT 1 FROM protected_widget_chunks_v5 WHERE generation=? LIMIT 1');
+    const exists = db.prepare('SELECT 1 FROM protected_widget_chunks_v6 WHERE generation=? LIMIT 1');
     if (!exists.get(generation)) return error(404, 'not_found');
     if (!salt && !nonce) {
         const issued = randomBytes(32).toString('hex');
@@ -23,7 +23,7 @@ function delivery(db, generation, salt, nonce) {
     if (!/^[0-9a-f]{64}$/.test(salt) ||
         !db.prepare('DELETE FROM widget_delivery WHERE salt=? AND generation=? AND expires>? RETURNING salt').get(salt, generation, now) ||
         !verify(salt, nonce, 10000)) return error(403, 'invalid_proof');
-    const rows = db.prepare('SELECT id,source FROM protected_widget_chunks_v5 WHERE generation=?').all(generation);
+    const rows = db.prepare('SELECT id,source FROM protected_widget_chunks_v6 WHERE generation=?').all(generation);
     if (rows.length < 5 || rows.length > 8) return error(404, 'not_found');
     return {status: 200, body: {chunks: Object.fromEntries(rows.map(row => [row.id, row.source]))}};
 }

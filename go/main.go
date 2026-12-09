@@ -146,7 +146,7 @@ func (p payload) text(name string) string {
 }
 
 func decode64(value string) ([]byte, error) {
-	if len(value) > 1024 {
+	if len(value) > 4096 {
 		return nil, errors.New("oversized field")
 	}
 	out, err := base64.StdEncoding.DecodeString(value)
@@ -162,7 +162,7 @@ type envelope struct {
 }
 
 func aad(stage, direction, id, nonce string) []byte {
-	return []byte("dino-v5|" + stage + "|" + direction + "|" + id + "|" + nonce)
+	return []byte("dino-v6|" + stage + "|" + direction + "|" + id + "|" + nonce)
 }
 
 func messageLayer(key []byte, id string, index int, context, iv, data []byte, decrypt bool) ([]byte, error) {
@@ -283,7 +283,7 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
 		var private string
-		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", id).Scan(&private)
+		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v6 WHERE generation=?", id).Scan(&private)
 		if errors.Is(err, sql.ErrNoRows) {
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
@@ -573,24 +573,39 @@ func (s *server) handshake(ctx context.Context, data payload, key []byte, id str
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	var environment map[string]*bool
-	fingerprint := data.text("fingerprint")
-	if json.Unmarshal(data["environment"], &environment) != nil || len(environment) != len(s.config.Probes) || !idPattern.MatchString(fingerprint) {
+	var items map[string]string
+	if json.Unmarshal(data["items"], &items) != nil || len(items) != len(s.config.Probes)+1 {
 		return nil, fail(400, "invalid_client_data")
 	}
-	for _, name := range s.config.Probes {
-		if environment[name] == nil {
+	open := func(name string) ([]byte, error) {
+		value := items[name]
+		packet, err := decode64(value)
+		if err != nil || len(value) > 128 || len(packet) <= 28 {
 			return nil, fail(400, "invalid_client_data")
 		}
+		return messageLayer(key, id, 0, []byte("dino-v6|environment|"+id+"|"+name), packet[:12], packet[12:], true)
+	}
+	environment := make(map[string]bool, len(s.config.Probes))
+	for _, name := range s.config.Probes {
+		clear, err := open(name)
+		if err != nil || (string(clear) != "true" && string(clear) != "false") {
+			return nil, fail(400, "invalid_client_data")
+		}
+		environment[name] = string(clear) == "true"
+	}
+	clear, err := open("fingerprint")
+	var fingerprint string
+	if err != nil || json.Unmarshal(clear, &fingerprint) != nil || !idPattern.MatchString(fingerprint) {
+		return nil, fail(400, "invalid_client_data")
 	}
 	weight := int64(1)
-	if *environment["webdriver"] {
+	if environment["webdriver"] {
 		weight += 3
 	}
-	if !*environment["storage"] && !*environment["worker"] {
+	if !environment["storage"] && !environment["worker"] {
 		weight++
 	}
-	if !*environment["canvas"] && !*environment["webgl"] {
+	if !environment["canvas"] && !environment["webgl"] {
 		weight++
 	}
 	if err := s.limit(ctx, "fp|"+fingerprint, now, fpLimit, weight); err != nil {
@@ -738,6 +753,20 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 		return nil, err
 	}
 	*secured = secure
+	if stage == "puzzle" || stage == "verify" {
+		var original string
+		err = s.db.QueryRowContext(ctx, "SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?", secure.id, data.text("mark"), now).Scan(&original)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		weight := int64(1)
+		if err == nil && original != digest(s.secret+"|reputation|source|"+risk.ip) {
+			weight = 3
+		}
+		if err = s.limit(ctx, "session|"+secure.id, now, 12, weight); err != nil {
+			return nil, err
+		}
+	}
 	switch stage {
 	case "init":
 		return s.initialize(ctx, data, now, risk)
@@ -783,7 +812,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		var js []byte
-		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v5").Scan(&js)
+		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v6").Scan(&js)
 		if errors.Is(err, sql.ErrNoRows) {
 			js, err = exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/generations.cjs"), s.database).Output()
 		}

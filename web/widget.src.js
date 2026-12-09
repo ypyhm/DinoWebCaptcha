@@ -40,6 +40,11 @@
                 offscreen_canvas: () => 'OffscreenCanvas' in window,
                 resize_observer: () => 'ResizeObserver' in window,
                 intersection_observer: () => 'IntersectionObserver' in window,
+                media_queries: () => typeof window.matchMedia === 'function',
+                image_decoder: () => typeof HTMLImageElement.prototype.decode === 'function',
+                performance_clock: () => typeof performance.now === 'function',
+                crypto_subtle: () => Boolean(crypto.subtle),
+                css_support: () => CSS.supports('display', 'grid'),
             };
             if (!Array.isArray(probes) || new Set(probes).size !== Object.keys(checks).length || probes.length !== Object.keys(checks).length ||
                 !probes.every(name => Object.hasOwn(checks, name))) throw new Error('验证组件已更新，请刷新页面');
@@ -84,7 +89,9 @@
                 versions?.platformVersion ?? null, versions?.fullVersionList ?? null,
                 navigator.deviceMemory ?? null, screen.width, screen.height, screen.colorDepth, devicePixelRatio,
                 navigator.language, navigator.languages, navigator.maxTouchPoints, navigator.hardwareConcurrency,
-                Intl.DateTimeFormat().resolvedOptions().timeZone, new Date().getTimezoneOffset()]);
+                Intl.DateTimeFormat().resolvedOptions().timeZone, new Date().getTimezoneOffset(),
+                typeof VideoDecoder, typeof WebGL2RenderingContext, typeof WebAssembly.Tag,
+                typeof Intl.Segmenter, typeof navigator.pdfViewerEnabled === 'boolean' ? navigator.pdfViewerEnabled : null]);
             const hash = await crypto.subtle.digest('SHA-256', encode(sample));
             const fingerprint = Array.from(new Uint8Array(hash), octet => octet.toString(16).padStart(2, '0')).join('');
             return {environment, fingerprint};
@@ -123,17 +130,17 @@
         async __MN_sealRequest__(stage, body, session) {
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const innerIv = crypto.getRandomValues(new Uint8Array(12));
-            const aad = `dino-v5|${stage}|request|${session.id}|`;
+            const aad = `dino-v6|${stage}|request|${session.id}|`;
             const inner = await this.__MN_layer__('encrypt', session.key, 0, aad, innerIv, encode(JSON.stringify(body)));
             const packed = new Uint8Array(12 + inner.length);
             packed.set(innerIv);
             packed.set(inner, 12);
             const data = await this.__MN_layer__('encrypt', session.key, 1, aad, iv, packed);
-            return {v: 5, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
+            return {v: 6, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
         },
 
         async __MN_openResponse__(stage, session, requestIv, envelope) {
-            const aad = `dino-v5|${stage}|response|${session.id}|${requestIv}`;
+            const aad = `dino-v6|${stage}|response|${session.id}|${requestIv}`;
             const packed = await this.__MN_layer__('decrypt', session.key, 1, aad, from64(envelope.iv), from64(envelope.data));
             const plaintext = await this.__MN_layer__('decrypt', session.key, 0, aad, packed.subarray(0, 12), packed.subarray(12));
             return JSON.parse(new TextDecoder().decode(plaintext));
@@ -143,7 +150,17 @@
             const key = await crypto.subtle.importKey('raw', session.key, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
             const digest = await crypto.subtle.sign('HMAC', key, encode('dino-honey|' + session.id));
             const proof = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-            return this.__MN_post__(base, 'puzzle', {...client, phase: 'honey', proof, website}, signal, session);
+            const items = {...client.environment, fingerprint: client.fingerprint};
+            const entries = await Promise.all(Object.entries(items).map(async ([name, value]) => {
+                const iv = crypto.getRandomValues(new Uint8Array(12));
+                const aad = 'dino-v6|environment|' + session.id + '|' + name;
+                const bytes = await this.__MN_layer__('encrypt', session.key, 0, aad, iv, encode(JSON.stringify(value)));
+                const packet = new Uint8Array(12 + bytes.length);
+                packet.set(iv);
+                packet.set(bytes, 12);
+                return [name, this.__MN_to64__(packet)];
+            }));
+            return this.__MN_post__(base, 'puzzle', {items: Object.fromEntries(entries), phase: 'honey', proof, website}, signal, session);
         },
 
         async __MN_init__(base, mode, signal) {

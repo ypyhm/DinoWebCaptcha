@@ -8,14 +8,8 @@ Api::serve('puzzle', static function (Api $api, object $request, string $id): ar
     if (!$row || !in_array($row['mode'], Api::protocol()['modes'], true)) throw new ApiError('challenge_unavailable', 409);
     $settings = $api->row('SELECT fp_limit,scatter FROM runtime_policy');
     if (($request->phase ?? '') === 'honey') {
-        $env = $request->environment ?? null;
-        $fingerprint = $request->fingerprint ?? null;
-        if (!$env instanceof stdClass || count(get_object_vars($env)) !== count(Api::protocol()['environment_probes']) || !Api::isId($fingerprint)) {
-            throw new ApiError('invalid_client_data', 400);
-        }
-        foreach (Api::protocol()['environment_probes'] as $name) {
-            if (!is_bool($env->$name ?? null)) throw new ApiError('invalid_client_data', 400);
-        }
+        $env = Api::clientItems($id, $row['key'], $request->items ?? null);
+        $request->fingerprint = $env->fingerprint;
         $weight = 1 + 3 * (int)$env->webdriver + (int)(!$env->storage && !$env->worker) + (int)(!$env->canvas && !$env->webgl);
         return $api->handshake($id, $row['key'], $request, $weight, (int)$settings['fp_limit']);
     }

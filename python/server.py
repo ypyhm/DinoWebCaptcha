@@ -60,7 +60,7 @@ def identifier(value):
 
 
 def aad(stage, direction, challenge_id, nonce=""):
-    return f"dino-v5|{stage}|{direction}|{challenge_id}|{nonce}".encode()
+    return f"dino-v6|{stage}|{direction}|{challenge_id}|{nonce}".encode()
 
 
 def message_layer(key, challenge_id, index, context, iv, data, decrypt):
@@ -89,7 +89,7 @@ def message_layer(key, challenge_id, index, context, iv, data, decrypt):
 def open_envelope(stage, challenge_id, key, envelope):
     try:
         iv, data = (b64decode(envelope[field], validate=True) for field in ("iv", "data"))
-        if len(iv) != 12 or not 16 < len(data) <= 768:
+        if len(iv) != 12 or not 16 < len(data) <= 3072:
             raise ValueError
         context = aad(stage, "request", challenge_id)
         if challenge_id:
@@ -110,7 +110,7 @@ def protect(db, stage, data, now, auth):
         challenge_id = data.get("generation")
         if not isinstance(challenge_id, str) or not re.fullmatch(r"[0-9a-f]{16}", challenge_id):
             raise ApiError(409, "generation_expired")
-        row = db.execute("SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", (challenge_id,)).fetchone()
+        row = db.execute("SELECT private_key FROM js_transport_keys_v6 WHERE generation=?", (challenge_id,)).fetchone()
         if not row:
             raise ApiError(409, "generation_expired")
         try:
@@ -220,9 +220,23 @@ def puzzle(db, data, now, challenge_id, risk):
 
 
 def handshake(db, data, key, challenge_id, address, now, limit):
-    env, fingerprint = data.get("environment"), data.get("fingerprint")
-    if (not isinstance(env, dict) or len(env) != len(CONFIG["environment_probes"])
-            or any(type(env.get(name)) is not bool for name in CONFIG["environment_probes"])
+    names = [*CONFIG["environment_probes"], "fingerprint"]
+    items = data.get("items")
+    if not isinstance(items, dict) or set(items) != set(names):
+        raise ApiError(400, "invalid_client_data")
+    env = {}
+    try:
+        for name in names:
+            value = items[name]
+            if not isinstance(value, str) or len(value) > 128:
+                raise ValueError()
+            packet = b64decode(value, validate=True)
+            context = f"dino-v6|environment|{challenge_id}|{name}".encode()
+            env[name] = json.loads(message_layer(key, challenge_id, 0, context, packet[:12], packet[12:], True))
+    except (TypeError, ValueError, InvalidTag):
+        raise ApiError(400, "invalid_client_data") from None
+    fingerprint = env["fingerprint"]
+    if (any(type(env.get(name)) is not bool for name in CONFIG["environment_probes"])
             or not isinstance(fingerprint, str) or not TOKEN_PATTERN.fullmatch(fingerprint)):
         raise ApiError(400, "invalid_client_data")
     weight = 1 + 3 * env["webdriver"] + (not env["storage"] and not env["worker"]) + (not env["canvas"] and not env["webgl"])
@@ -333,7 +347,7 @@ def process(environ):
             raise ApiError(503, "unavailable") from None
     if path == "/load.js" and method == "GET":
         with closing(connection()) as db:
-            ready = db.execute("SELECT widget FROM current_widget_v5").fetchone()
+            ready = db.execute("SELECT widget FROM current_widget_v6").fetchone()
         if ready:
             return ready["widget"].encode(), 200, "text/javascript; charset=utf-8", ()
         try:
@@ -368,6 +382,12 @@ def process(environ):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
         challenge_id, clear, wrap = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:
+            if path in ("/api/puzzle", "/api/verify"):
+                mark = clear.get("mark")
+                gate = db.execute("SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?",
+                                  (challenge_id, mark if isinstance(mark, str) else "", now)).fetchone()
+                source = digest(SECRET + "|reputation|source|" + risk[0])
+                consume_limit(db, "session|" + challenge_id, now, 12, 3 if gate and gate["source"] != source else 1)
             if path == "/api/init":
                 result = initialize(db, clear, now, risk)
             elif path == "/api/puzzle":

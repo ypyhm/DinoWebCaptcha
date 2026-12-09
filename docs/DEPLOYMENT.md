@@ -1,6 +1,6 @@
-# 部署指南
+# 🚀 部署指南
 
-## 准备生产环境
+## 📦 准备生产环境
 
 1. 选择一个后端。将仓库放在业务站点的公开目录之外，数据库和密钥仅供服务进程读取。
 2. 生成并保存 `DINO_SECRET`。同一个服务实例的所有 worker 与业务核销端使用相同密钥。
@@ -22,13 +22,13 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | `DINO_ADMIN_SECRET` | 管理后台单独使用的密钥，至少 32 字节 |
 | `DINO_IMAGE_API_KEY` / `DINO_IMAGE_MODEL` | 可选。智谱图像生成凭据和模型名 |
 
-## 升级至通信协议 v5
+## 🔄 升级至通信协议 v6
 
-同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v4 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v5 JS。切换后让已打开的验证页面刷新加载器。
+同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v5 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v6 JS。切换后让已打开的验证页面刷新加载器。
 
-数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v5 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v5 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
+数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v6 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v6 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
 
-## 数据库结构与升级
+## 🗄️ 数据库结构与升级
 
 五种后端共用 SQLite。数据库应位于本机磁盘，同一实例的后端、管理后台和换代进程使用同一个 `DINO_DB`。
 
@@ -37,7 +37,7 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | `configuration` | 单行运行配置。分钟数、限流阈值和开关使用有约束的整数列 |
 | `challenges`、`hashwx_gates`、`tokens` | 有效期内的验证会话、握手和工作量参数，以及一次性业务令牌 |
 | `reputation` | 短期来源和设备信誉分 |
-| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v5` | JS 代、分块、跨进程构建锁与代际私钥 |
+| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v6` | JS 代、分块、跨进程构建锁与代际私钥 |
 | `limits`、`ip_regions`、`backgrounds` | 限流计数、地区查询队列和缓存、题图背景 |
 
 首次安装可以直接启动服务，由后端建表。需要预先初始化时，从仓库根目录执行以下命令。使用 SQLite 3.37 或更新版本。
@@ -64,13 +64,13 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 
 回滚时停止所有进程，恢复备份及与备份匹配的应用版本，再启动服务。升级和回滚都应先在测试数据库验证。
 
-## 加载器与资源证明
+## 📥 加载器与资源证明
 
 业务页引用 `/load.js`。旧 `/widget.js` 已停用。更新时将 `web/delivery.cjs` 与 `shared/schema.sql` 一同部署。首次启动会生成符合新格式的 JS 代。旧格式的分块 URL 返回 404。
 
 反向代理应转发 `/widget-chunks/` 及 `X-Dino-Salt`、`X-Dino-Nonce` 请求头。此路径使用 `Cache-Control: no-store`，CDN 不应缓存挑战或资源响应。加载器仍要公开下发，浏览器才能解题。业务 JS 在验证资源证明后发放。
 
-## HashWX 检查
+## ⚙️ HashWX 检查
 
 部署时保留 `vendor/hashwx/hashwx.wasm` 和 `web/hashwx*.cjs`。Node.js 后端在进程内校验。PHP、Python、Java 和 Go 用已有 Node.js 环境执行同一个校验器，单次最多等待 5 秒。校验器不可用时返回 503，避免惩罚用户的信誉。浏览器从同源获取 WASM，要求响应类型为 `application/wasm`。首次部署可用以下命令检查映射，随后在业务页面实际验证一题。
 
@@ -78,7 +78,7 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 curl -fsS -D - https://captcha.example.com/hashwx.wasm -o /dev/null
 ```
 
-## 独立自动换代
+## ⏱️ 独立自动换代
 
 在项目根目录启动长驻进程。它启动时立即检查，之后每 15 秒检查一次，可与任意语言后端配合。
 
@@ -110,7 +110,7 @@ WantedBy=multi-user.target
 
 如果后台一直显示等待换代，检查后端、后台与换代进程是否指向同一数据库，Node.js 依赖是否已安装，服务账号是否能写数据库目录。构建失败时，请求仍可使用尚在有效期、且成功次数未达上限的当前代。
 
-## PHP-FPM
+## 🐘 PHP-FPM
 
 PHP 8.2+ 需启用 PDO SQLite 与 OpenSSL。用 FPM pool 的 `env[DINO_SECRET]`、`env[DINO_DB]` 或服务管理器注入配置，并让 Nginx 把四个路径交给各自的文件。下面的片段放进已有 HTTPS `server` 块，按实际路径调整。
 
@@ -145,7 +145,7 @@ location ^~ /widget-chunks/ {
 
 PHP-FPM 需要启用 `proc_open` 以执行 HashWX 服务端校验和动态构建，并设置可执行的 `DINO_NODE`。FPM 的配置可使用绝对路径指向 D 盘或 Linux 上实际安装的位置。
 
-## Node.js、Python、Java 或 Go
+## 🛠️ Node.js、Python、Java 或 Go
 
 Node.js 使用 `node node/server.mjs` 启动。Python 安装 `python/requirements.txt`，然后用生产 WSGI 服务器加载 `python/server.py` 的 `application`。例如 Gunicorn 可使用以下命令。
 
@@ -179,7 +179,7 @@ location ^~ /widget-chunks/ {
 }
 ```
 
-## 管理后台
+## 🎛️ 管理后台
 
 在仓库根目录设置与后端相同的 `DINO_DB`。生成独立的 `DINO_ADMIN_SECRET`，运行 `npm run admin`，然后在本机浏览器打开 `http://127.0.0.1:8090/` 并输入密钥。管理服务只监听回环，远程操作可用 SSH 端口转发。
 
@@ -190,11 +190,11 @@ location ^~ /widget-chunks/ {
 - 中国大陆外使用单独的每分钟阈值。可信反代可由 GeoIP 填写 ISO 两字母地区码 `X-Dino-Country`，并且必须覆盖客户端来头。仅 `CN` 计为中国大陆，香港、澳门和台湾使用大陆外规则。地区未知时按通用阈值处理。
 - IPNet 默认关闭。开启后需保持管理服务运行，验题请求只写入本地队列。免费档仅限非商用，每个出口 IP 每分钟 100 次。本服务使用共享 SQLite 限额，后台每分钟最多 20 次，同一 IP 缓存去重。HTTP 429 尊重 `Retry-After`，最少冷却 5 分钟，HTTP 403 冷却至少一小时。多个实例共用同一出口时应共用同一后台和数据库，或分别分配出口额度。 [IPNet 文档](https://ipnet.coffee/api) · [使用条款](https://ipnet.coffee/api/terms)
 
-## Windows 的 D 盘安装
+## 💻 Windows 的 D 盘安装
 
 将 JDK 21、Maven 和 Go 的官方 ZIP 解压到 `D:\DevTools`。添加各自的 `bin` 到用户 PATH，设置 `JAVA_HOME` 为 JDK 根目录。Maven 可用 `MAVEN_OPTS=-Dmaven.repo.local=D:/DevTools/maven-repository`，Go 可用 `GOCACHE=D:\DevTools\go-cache` 和 `GOMODCACHE=D:\DevTools\go-modules`。重开终端后运行 `java -version`、`mvn -v` 和 `go version` 确认。 [OpenJDK](https://learn.microsoft.com/en-us/java/openjdk/download) · [Maven](https://maven.apache.org/download.cgi) · [Go](https://go.dev/dl/)
 
-## 在业务后端核销
+## 🔑 在业务后端核销
 
 下面以 Python 后端为例。把 `url` 设为你自己的后端地址。请求只发给受信任部署，密钥由业务服务器从环境变量读取。
 
@@ -215,8 +215,8 @@ def redeem(url, token):
     aead = AESGCM(key)
     nonce = os.urandom(12)
     iv = base64.b64encode(nonce).decode()
-    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v5|token|request||")
-    packet = {"v": 5, "iv": iv, "data": base64.b64encode(cipher).decode()}
+    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v6|token|request||")
+    packet = {"v": 6, "iv": iv, "data": base64.b64encode(cipher).decode()}
     req = Request(url.rstrip("/") + "/api/token", data=json.dumps(packet).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + secret,
@@ -227,13 +227,13 @@ def redeem(url, token):
     except HTTPError:
         return False
     plaintext = aead.decrypt(base64.b64decode(envelope["iv"]), base64.b64decode(envelope["data"]),
-                             ("dino-v5|token|response||" + iv).encode())
+                             ("dino-v6|token|response||" + iv).encode())
     return json.loads(plaintext).get("valid") is True
 ```
 
 业务逻辑应在收到 `true` 后继续。遇到网络异常时终止当前操作并重新验证。
 
-## 验证与发布
+## ✅ 验证与发布
 
 ```sh
 npm ci

@@ -11,7 +11,7 @@ final class ApiError extends RuntimeException
 
 final class Api
 {
-    public const VERSION = 5;
+    public const VERSION = 6;
     public readonly PDO $db;
     public readonly int $now;
     public string $ip = '';
@@ -142,13 +142,29 @@ final class Api
         return $profile & 4 ? self::parity($sealed . $tag, false) : $sealed . $tag;
     }
 
+    public static function clientItems(string $id, string $key, mixed $items): object
+    {
+        $names = [...self::protocol()['environment_probes'], 'fingerprint'];
+        if (!$items instanceof stdClass || count(get_object_vars($items)) !== count($names)) throw new ApiError('invalid_client_data', 400);
+        $env = new stdClass();
+        foreach ($names as $name) {
+            $value = $items->$name ?? null;
+            $packet = is_string($value) && strlen($value) <= 128 ? base64_decode($value, true) : false;
+            if ($packet === false || strlen($packet) <= 28) throw new ApiError('invalid_client_data', 400);
+            $clear = self::crypt($key, substr($packet, 0, 12), substr($packet, 12), "dino-v6|environment|$id|$name", true, $id);
+            $env->$name = $clear === false ? null : json_decode($clear);
+            if ($name === 'fingerprint' ? !self::isId($env->$name) : !is_bool($env->$name)) throw new ApiError('invalid_client_data', 400);
+        }
+        return $env;
+    }
+
     private function open(string $stage, object $input): array
     {
         $id = $stage === 'token' ? '' : ($input->id ?? null);
         if ($stage === 'init') {
             $id = $input->generation ?? null;
             if (!is_string($id) || preg_match('/\A[0-9a-f]{16}\z/', $id) !== 1) throw new ApiError('generation_expired', 409);
-            $row = $this->row('SELECT private_key FROM js_transport_keys_v5 WHERE generation=?', $id);
+            $row = $this->row('SELECT private_key FROM js_transport_keys_v6 WHERE generation=?', $id);
             if (!$row) throw new ApiError('generation_expired', 409);
             $client = $input->client ?? null;
             $der = is_string($client) && strlen($client) <= 256 ? base64_decode($client, true) : false;
@@ -170,10 +186,10 @@ final class Api
         $requestIv = $input->iv ?? null;
         $data = $input->data ?? null;
         $iv = is_string($requestIv) ? base64_decode($requestIv, true) : false;
-        $ciphertext = is_string($data) && strlen($data) <= 1024 ? base64_decode($data, true) : false;
+        $ciphertext = is_string($data) && strlen($data) <= 4096 ? base64_decode($data, true) : false;
         if ($iv === false || strlen($iv) !== 12 || base64_encode($iv) !== $requestIv || $ciphertext === false ||
             strlen($ciphertext) <= 16 || base64_encode($ciphertext) !== $data) throw new ApiError('invalid_envelope', 400);
-        $context = "dino-v5|$stage|request|$id|";
+        $context = "dino-v6|$stage|request|$id|";
         $plain = self::crypt($key, $iv, $ciphertext, $context, true, $id, 1);
         if ($id !== '' && $plain !== false) {
             $plain = self::crypt($key, substr($plain, 0, 12), substr($plain, 12), $context, true, $id, 0);
@@ -183,7 +199,7 @@ final class Api
         if ($stage === 'init') $request->generation = $id;
         $this->wrap = static function (array $body) use ($key, $stage, $id, $requestIv): array {
             $iv = random_bytes(12);
-            $context = "dino-v5|$stage|response|$id|$requestIv";
+            $context = "dino-v6|$stage|response|$id|$requestIv";
             $clear = json_encode($body, JSON_THROW_ON_ERROR);
             if ($id !== '') {
                 $inner = random_bytes(12);
@@ -293,6 +309,12 @@ final class Api
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
             [$id, $clear] = $api->open($stage, $input);
+            if ($stage === 'puzzle' || $stage === 'verify') {
+                $mark = is_string($clear->mark ?? null) ? $clear->mark : '';
+                $gate = $api->row('SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?', $id, $mark, $api->now);
+                $source = hash('sha256', $api->secret . '|reputation|source|' . $api->ip);
+                $api->limit('session|' . $id, 12, $gate && !hash_equals($gate['source'], $source) ? 3 : 1);
+            }
             $result = $handler($api, $clear, $id);
         } catch (ApiError $error) {
             $status = $error->getCode();

@@ -30,10 +30,10 @@ function sessionId(data) {
     return data.id;
 }
 function bytes(value) {
-    if (typeof value !== 'string' || value.length > 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
+    if (typeof value !== 'string' || value.length > 4096 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
     return Buffer.from(value, 'base64');
 }
-const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v5|${stage}|${direction}|${id}|${nonce}`);
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v6|${stage}|${direction}|${id}|${nonce}`);
 function parity(data, inverse) {
     const output = Buffer.alloc(data.length);
     const half = Math.ceil(data.length / 2);
@@ -100,7 +100,7 @@ function protectedRequest(stage, input, now, request) {
     if (stage === 'init') {
         const id = input.generation;
         if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) throw fail(409, 'generation_expired');
-        const row = query('SELECT private_key FROM js_transport_keys_v5 WHERE generation=?', id);
+        const row = query('SELECT private_key FROM js_transport_keys_v6 WHERE generation=?', id);
         if (!row) throw fail(409, 'generation_expired');
         let key;
         try {
@@ -160,10 +160,23 @@ function issuePuzzle(data, now, id, ip) {
 }
 
 function handshake(data, key, id, address, now, limit) {
-    const {environment, fingerprint} = data;
-    if (!environment || typeof environment !== 'object' || Array.isArray(environment) || Object.keys(environment).length !== config.environment_probes.length ||
-        !config.environment_probes.every(name => typeof environment[name] === 'boolean') ||
-        typeof fingerprint !== 'string' || !tokenPattern.test(fingerprint)) throw fail(400, 'invalid_client_data');
+    const names = [...config.environment_probes, 'fingerprint'];
+    const items = data.items;
+    let environment;
+    try {
+        if (!items || Object.keys(items).length !== names.length) throw Error();
+        environment = Object.fromEntries(names.map(name => {
+            if (!Object.hasOwn(items, name) || typeof items[name] !== 'string' || items[name].length > 128) throw Error();
+            const packet = bytes(items[name]);
+            const context = Buffer.from('dino-v6|environment|' + id + '|' + name);
+            return [name, JSON.parse(layer(key, id, 0, context, packet.subarray(0, 12), packet.subarray(12), true))];
+        }));
+        if (!config.environment_probes.every(name => typeof environment[name] === 'boolean') ||
+            typeof environment.fingerprint !== 'string' || !tokenPattern.test(environment.fingerprint)) throw Error();
+    } catch {
+        throw fail(400, 'invalid_client_data');
+    }
+    const {fingerprint} = environment;
     const weight = 1 + 3 * Number(environment.webdriver) +
         Number(!environment.storage && !environment.worker) + Number(!environment.canvas && !environment.webgl);
     const source = sha(secret + '|reputation|source|' + address).toString('hex');
@@ -282,7 +295,7 @@ const server = createServer(async (request, response) => {
     if ((url === '/load.js') && request.method === 'GET') {
         let widget;
         try {
-            widget = query('SELECT widget FROM current_widget_v5')?.widget;
+            widget = query('SELECT widget FROM current_widget_v6')?.widget;
             if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
                 {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
         } catch (error) {
@@ -324,6 +337,11 @@ const server = createServer(async (request, response) => {
         for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
+        if (url === '/api/puzzle' || url === '/api/verify') {
+            const gate = query('SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?', secure.id, typeof secure.data.mark === 'string' ? secure.data.mark : '', now);
+            const source = sha(secret + '|reputation|source|' + ip.address).toString('hex');
+            consumeLimit('session|' + secure.id, now, 12, gate && gate.source !== source ? 3 : 1);
+        }
         json(response, 200, wrap(url === '/api/init' ? handler(secure.data, now, ip) : handler(secure.data, now, secure.id, ip)));
     } catch (error) {
         if (!error.status) console.error(error.name);

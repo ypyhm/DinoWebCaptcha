@@ -1,8 +1,9 @@
 {
-  "version": 5,
+  "version": 6,
   "modes": ["slider", "slider-v2", "click", "curve", "text", "icon"],
   "environment_probes": [
     "canvas", "pointer", "touch", "wasm",
-    "webdriver", "webgl", "audio", "storage", "worker", "offscreen_canvas", "resize_observer", "intersection_observer"
+    "webdriver", "webgl", "audio", "storage", "worker", "offscreen_canvas", "resize_observer", "intersection_observer",
+    "media_queries", "image_decoder", "performance_clock", "crypto_subtle", "css_support"
   ]
 }
