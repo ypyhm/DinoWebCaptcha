@@ -1,3 +1,4 @@
+/*! DinoWebCaptcha | Copyright (c) 2026 DinoCaptcha contributors | Noncommercial license | See LICENSE */
 'use strict';
 const find = id => document.getElementById(id);
 const status = find('status');

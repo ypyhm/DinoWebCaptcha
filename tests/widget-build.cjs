@@ -6,7 +6,8 @@ const {runInNewContext, Script} = require('node:vm');
 const {targetBytes} = require('../web/size-profile.json');
 
 const root = join(__dirname, '../var/widget-build');
-const asset = readFileSync(join(root, 'widget.js'), 'utf8');
+const asset = readFileSync(join(root, 'load.js'), 'utf8');
+assert.match(asset, /^\/\*! DinoWebCaptcha .*Copyright/);
 const manifest = /\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}"\}/.exec(asset);
 assert.ok(manifest);
 assert.doesNotMatch(asset, /\/\* Size alignment|[ \t]{1000,}/);
@@ -28,7 +29,8 @@ for (const block of blocks) {
     assert.equal(block.data, undefined);
     const file = readFileSync(join(root, 'widget-chunks', generation, block.id + '.js'), 'utf8');
     size += Buffer.byteLength(file);
-    const encoded = /^"use strict";\n"([A-Za-z0-9+/]+={0,2})";\n$/.exec(file);
+    assert.match(file, /^\/\*! DinoWebCaptcha .*Copyright/);
+    const encoded = /^"use strict";\n"([A-Za-z0-9+/]+={0,2})";\n$/.exec(file.slice(file.indexOf('\n') + 1));
     assert.ok(encoded);
     const encrypted = Buffer.from(encoded[1], 'base64');
     const decipher = createDecipheriv('aes-256-gcm', aes, encrypted.subarray(0, 12));

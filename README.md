@@ -47,7 +47,7 @@ mkdir -p var
 
 ## 接入业务页面
 
-将 `/widget.js`、`/widget-chunks/` 和 `/api/` 接到业务页同一源，在 HTTPS 或本机开发环境中加载组件。
+将 `/load.js`、`/widget-chunks/`、`/hashwx.wasm` 和 `/api/` 接到业务页同一源，在 HTTPS 或本机开发环境中加载组件。
 
 ```html
 <form method="post" action="/signup">
@@ -55,7 +55,7 @@ mkdir -p var
   <div id="captcha"></div>
   <button id="submit" disabled>提交</button>
 </form>
-<script src="/widget.js"></script>
+<script src="/load.js"></script>
 <script>
   DinoCaptcha.mount('#captcha', {
     mode: 'slider',
@@ -73,7 +73,7 @@ mkdir -p var
 
 - `php/public/api/` 把初始化、出题、校验、核销分别实现在四个 PHP 文件。共同的输入、存储和加解密逻辑位于 `php/src/`。
 - `node/`、`python/`、`java/` 和 `go/` 原生实现验证流程、存储、加密和题图生成。
-- `web/widget.src.js` 是浏览器源码。客户端先请求 `/widget.js`，再请求同代的 5–8 个独立 JS 分块。构建沿用原版随机标识符、分块 AES-GCM 和 SHA-256 校验。运行 `npm run build` 可在 `var/widget-build/` 查看构建样例。
+- `web/widget.src.js` 是浏览器源码。客户端请求 `/load.js` 后完成一次资源 HashWX PoW，再在同一响应内获取本代的 5–8 个加密 JS 分块。构建沿用原版随机标识符、分块 AES-GCM 和 SHA-256 校验。运行 `npm run build` 可在 `var/widget-build/` 查看构建样例。
 - 加载器和分块合计限 200,000 个未压缩字节，按实际大小发布。
 - `tests/contract.py` 对五个后端执行真实 HTTP 契约测试。`.github/workflows/ci.yml` 配置 GitHub Actions。
 

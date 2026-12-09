@@ -2,7 +2,7 @@
     'use strict';
 
     /* DINO_HASHWX_CORE */
-    let hashwxEngine;
+    /* DINO_HASHWX_SOLVER */
     const runtime = window.__DINO_OSS_RUNTIME__;
     const defaultBase = new URL('.', runtime.script);
     const encode = value => new TextEncoder().encode(value);
@@ -138,51 +138,6 @@
             const digest = await crypto.subtle.sign('HMAC', key, encode('dino-honey|' + session.id));
             const proof = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
             return this.__MN_post__(base, 'puzzle', {...client, phase: 'honey', proof, website}, signal, session);
-        },
-
-        async __MN_solveWork__(base, gate, signal) {
-            if (![10000, 20000, 40000, 80000, 160000].includes(gate.work) ||
-                !/^[0-9a-f]{64}$/.test(gate.salt) || !/^[0-9a-f]{32}$/.test(gate.mark)) {
-                throw new Error('工作量参数无效，请重试');
-            }
-            hashwxEngine ??= fetch(new URL('hashwx.wasm', base), {redirect: 'error', signal: AbortSignal.timeout(12000)}).then(async response => {
-                if (!response.ok) throw new Error('HashWX 引擎加载失败');
-                return WebAssembly.compile(await response.arrayBuffer());
-            }).catch(error => {
-                hashwxEngine = null;
-                throw error;
-            });
-            const module = await hashwxEngine;
-            signal.throwIfAborted();
-            const runner = openHashwx(module);
-            const input = new Uint8Array(40);
-            for (let i = 0; i < 32; i++) input[i] = parseInt(gate.salt.slice(i * 2, i * 2 + 2), 16);
-            const index = new DataView(input.buffer);
-            const target = 0xffffffffffffffffn / BigInt(gate.work);
-            const deadline = performance.now() + 90000;
-            let slice = performance.now();
-            try {
-                for (let block = 0; block < 65536; block++) {
-                    index.setUint32(32, block, true);
-                    const run = runner.prepare(await crypto.subtle.digest('SHA-256', input));
-                    const end = (block + 1) * 65536;
-                    for (let nonce = block * 65536; nonce < end; nonce++) {
-                        if ((nonce & 511) === 0) {
-                            signal.throwIfAborted();
-                            if (performance.now() >= deadline) throw new Error('工作量校验超时，请重试');
-                            if (performance.now() - slice >= 12) {
-                                await new Promise(resolve => setTimeout(resolve, 0));
-                                signal.throwIfAborted();
-                                slice = performance.now();
-                            }
-                        }
-                        if (run(nonce) <= target) return String(nonce);
-                    }
-                }
-                throw new Error('工作量校验超出范围，请重试');
-            } finally {
-                runner.close();
-            }
         },
 
         async __MN_init__(base, mode, signal) {
@@ -328,7 +283,7 @@
                     const gate = await methods.__MN_handshake__(url, session, client, trap.value, signal);
                     trap.remove();
                     status.textContent = '正在检查验证请求…';
-                    const nonce = await methods.__MN_solveWork__(url, gate, signal);
+                    const nonce = await solveHashwx(url, gate, signal);
                     const board = await methods.__MN_post__(url, 'puzzle', {mark: gate.mark, nonce}, signal, session);
                     if (signal.aborted) return;
                     async function submit(answer) {

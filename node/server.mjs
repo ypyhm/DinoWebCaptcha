@@ -1,5 +1,6 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
+import widgetDelivery from '../web/delivery.cjs';
 import hashwx from '../web/hashwx.cjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -264,21 +265,20 @@ const server = createServer(async (request, response) => {
             return json(response, 503, {error: 'unavailable'});
         }
     }
-    const part = /^\/widget-chunks\/([a-f0-9]{16})\/(b[a-f0-9]{12})\.js$/.exec(url);
-    if (part && request.method === 'GET') {
+    const match = /^\/widget-chunks\/([0-9a-f]{16})\/bundle$/.exec(url);
+    if (match && request.method === 'GET') {
         try {
-            const chunk = query('SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?', part[1], part[2]);
-            if (!chunk) return json(response, 404, {error: 'not_found'});
-            response.writeHead(200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, max-age=300, immutable'});
-            return response.end(chunk.source);
+            const {status, body} = widgetDelivery.delivery(db, match[1],
+                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '');
+            return json(response, status, body);
         } catch {
             return json(response, 503, {error: 'unavailable'});
         }
     }
-    if (url === '/widget.js' && request.method === 'GET') {
+    if ((url === '/load.js' || url === '/widget.js') && request.method === 'GET') {
         let widget;
         try {
-            widget = query('SELECT widget FROM current_widget_v4')?.widget;
+            widget = query('SELECT widget FROM current_widget_pow')?.widget;
             if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
                 {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
         } catch (error) {

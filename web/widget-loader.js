@@ -1,6 +1,8 @@
 (function (manifest, script) {
     'use strict';
 
+    /* DINO_HASHWX_CORE */
+    /* DINO_HASHWX_SOLVER */
     if (window.DinoCaptcha) return;
     const fail = () => { throw new Error('验证资源完整性校验失败，请刷新页面'); };
     const encoder = new TextEncoder();
@@ -33,12 +35,21 @@
         const bytes = Uint8Array.from(key.match(/../g), byte => parseInt(byte, 16));
         const aes = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', bytes), 'AES-GCM', false, ['decrypt']);
         const base = new URL('.', script);
+        const url = new URL('widget-chunks/' + manifest.generation + '/bundle', base);
+        const signal = AbortSignal.timeout(100000);
+        const challenge = await fetch(url, {redirect: 'error', signal});
+        if (challenge.status !== 428) fail();
+        const gate = await challenge.json();
+        const nonce = await solveHashwx(base, gate, signal);
+        const response = await fetch(url, {redirect: 'error', signal, headers: {
+            'X-Dino-Salt': gate.salt, 'X-Dino-Nonce': nonce,
+        }});
+        if (!response.ok) fail();
+        const {chunks} = await response.json();
+        if (!chunks || Object.keys(chunks).length !== blocks.length) fail();
         const codes = await Promise.all(blocks.map(async block => {
             if (!/^b[a-f0-9]{12}$/.test(block.id) || !/^[a-f0-9]{64}$/.test(block.hash)) fail();
-            const url = new URL('widget-chunks/' + manifest.generation + '/' + block.id + '.js', base);
-            const response = await fetch(url, {credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(12000)});
-            if (!response.ok) fail();
-            const data = /^"use strict";\n"([A-Za-z0-9+/]+={0,2})";\n$/.exec(await response.text());
+            const data = /^\/\*! DinoWebCaptcha [^\n]*\*\/\n"use strict";\n"([A-Za-z0-9+/]+={0,2})";\n$/.exec(chunks[block.id]);
             if (!data) fail();
             const encrypted = Uint8Array.from(atob(data[1]), char => char.charCodeAt(0));
             const code = decoder.decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: encrypted.slice(0, 12)}, aes, encrypted.slice(12)));

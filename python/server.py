@@ -316,16 +316,19 @@ def process(environ):
             return (ROOT / "vendor/hashwx/hashwx.wasm").read_bytes(), 200, "application/wasm", ()
         except OSError:
             raise ApiError(503, "unavailable") from None
-    part = re.fullmatch(r"/widget-chunks/([a-f0-9]{16})/(b[a-f0-9]{12})\.js", path)
+    part = re.fullmatch(r"/widget-chunks/([a-f0-9]{16})/bundle", path)
     if part and method == "GET":
+        try:
+            output = subprocess.run([os.environ.get("DINO_NODE") or "node", str(ROOT / "web/delivery.cjs"), str(DB),
+                                     part[1], environ.get("HTTP_X_DINO_SALT", ""), environ.get("HTTP_X_DINO_NONCE", "")],
+                                    capture_output=True, check=True, timeout=8)
+            result = json.loads(output.stdout)
+            return encode(result["body"]), result["status"], "application/json; charset=utf-8", ()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ApiError(503, "unavailable") from None
+    if path in ("/load.js", "/widget.js") and method == "GET":
         with closing(connection()) as db:
-            chunk = db.execute("SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?", part.groups()).fetchone()
-        if not chunk:
-            raise ApiError(404, "not_found")
-        return chunk["source"].encode(), 200, "text/javascript; charset=utf-8", ()
-    if path == "/widget.js" and method == "GET":
-        with closing(connection()) as db:
-            ready = db.execute("SELECT widget FROM current_widget_v4").fetchone()
+            ready = db.execute("SELECT widget FROM current_widget_pow").fetchone()
         if ready:
             return ready["widget"].encode(), 200, "text/javascript; charset=utf-8", ()
         try:

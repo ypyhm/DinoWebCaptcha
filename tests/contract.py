@@ -108,22 +108,32 @@ def verify_contract(base, db):
     status, wasm = request(base + "/hashwx.wasm")
     assert status == 200 and sha256(wasm).hexdigest() == "b1a0dbb3ef444d3c7069e0a5e0a0273ffa4cf8fef62cbbe43761c02f7cd6aff5"
     def widget():
-        status, js = request(base + "/widget.js")
+        status, js = request(base + "/load.js")
         assert status == 200 and 1000 < len(js) and b"widget.src.js" in js, (status, type(js))
         manifest = json.loads(re.search(rb'\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}"\}', js).group(0))
         gen = manifest["generation"]
         assert 5 <= len(manifest["blocks"]) <= 8
         assert all(set(block) == {"id", "hash"} for block in manifest["blocks"])
+        assert js.startswith(b"/*! DinoWebCaptcha | Copyright")
         total = len(js)
-        chunk_urls = []
+        url = f"{base}/widget-chunks/{gen}/bundle"
+        status, gate = request(url)
+        assert status == 428 and "chunks" not in gate
+        assert request(url, extra={"X-Dino-Salt": "0" * 64, "X-Dino-Nonce": "0"})[0] == 403
+        nonce = subprocess.check_output([os.environ.get("DINO_NODE") or "node", str(ROOT / "tests/hashwx-fixture.cjs"),
+                                         gate["salt"], str(gate["work"]), "1"], cwd=ROOT, timeout=30, text=True).strip()
+        headers = {"X-Dino-Salt": gate["salt"], "X-Dino-Nonce": nonce}
+        status, bundle = request(url, extra=headers)
+        assert status == 200
+        assert request(url, extra=headers)[0] == 403
+        assert len(bundle["chunks"]) == len(manifest["blocks"])
         for block in manifest["blocks"]:
-            url = f"{base}/widget-chunks/{gen}/{block['id']}.js"
-            chunk_urls.append(url)
-            status, part = request(url)
-            assert status == 200 and re.fullmatch(rb'"use strict";\n"[A-Za-z0-9+/]+={0,2}";\n', part)
-            total += len(part)
+            part = bundle["chunks"][block["id"]]
+            assert re.fullmatch(r'/\*! DinoWebCaptcha [^\n]*\*/\n"use strict";\n"[A-Za-z0-9+/]+={0,2}";\n', part)
+            total += len(part.encode())
         assert total <= 200000, total
-        return gen, chunk_urls
+        assert request(f"{base}/widget-chunks/{gen}/{manifest['blocks'][0]['id']}.js")[0] == 404
+        return gen, url
 
     generation, old_chunks = widget()
     assert widget()[0] == generation
@@ -260,7 +270,7 @@ def verify_contract(base, db):
     exchange(base, "verify", {"answer": True, "mark": proof["mark"]}, session)
     replacement, replacement_chunks = widget()
     assert replacement != generation
-    assert request(old_chunks[0])[0] == 200
+    assert request(old_chunks)[0] == 428
     assert init_for("click", generation)["id"].startswith(generation)
     with closing(sqlite3.connect(db)) as storage, storage:
         assert storage.execute("SELECT successes FROM js_generations WHERE id=?", (generation,)).fetchone()[0] == 500
@@ -271,7 +281,7 @@ def verify_contract(base, db):
         storage.execute("UPDATE js_generations SET retired=? WHERE id=?", (int(time.time()) - 1, replacement))
         storage.execute("UPDATE configuration SET outside_limit=1")
     assert init_for("click", replacement, 409)["error"] == "generation_expired"
-    assert request(replacement_chunks[0])[0] == 404
+    assert request(replacement_chunks)[0] == 404
     active, _ = widget()
     proxy = {"X-Dino-Country": "US", "X-Real-IP": "198.51.100.77"}
     assert init_for("click", active, extra=proxy)["id"].startswith(active)

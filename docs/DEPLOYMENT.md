@@ -9,7 +9,7 @@
 
 所有版本部署前在仓库根目录运行 `npm ci`，动态混淆构建需要 Node.js 24.2+。升级时同步部署后端、共享协议和 `web/`。新数据库会按 `shared/schema.sql` 自动建表。使用旧配置表的实例需执行下方升级步骤。
 
-Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项，并允许同源 `connect-src`。将 `/widget.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。避免 CDN 覆盖加载器的 `Cache-Control: no-store`。冷启动需等混淆完成，代理读取超时可设为 65 秒。
+Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项，并允许同源 `connect-src`。将 `/load.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。避免 CDN 覆盖加载器的 `Cache-Control: no-store`。冷启动需等混淆完成，代理读取超时可设为 65 秒。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -63,6 +63,12 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 ```
 
 回滚时停止所有进程，恢复备份及与备份匹配的应用版本，再启动服务。升级和回滚都应先在测试数据库验证。
+
+## 加载器与资源证明
+
+业务页引用 `/load.js`。旧的 `/widget.js` 接入地址仍可使用。更新时将 `web/delivery.cjs` 与 `shared/schema.sql` 一同部署。首次启动会生成符合新格式的 JS 代。旧格式的分块 URL 返回 404。
+
+反向代理应转发 `/widget-chunks/` 及 `X-Dino-Salt`、`X-Dino-Nonce` 请求头。此路径使用 `Cache-Control: no-store`，CDN 不应缓存挑战或资源响应。加载器仍要公开下发，浏览器才能解题。业务 JS 在验证资源证明后发放。
 
 ## HashWX 检查
 
@@ -122,7 +128,7 @@ location = /hashwx.wasm {
     default_type application/wasm;
 }
 
-location = /widget.js {
+location ~ ^/(load|widget)\.js$ {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/widget.php;
     fastcgi_read_timeout 65s;
@@ -164,7 +170,7 @@ location = /hashwx.wasm {
     proxy_pass http://127.0.0.1:8081;
 }
 
-location = /widget.js {
+location ~ ^/(load|widget)\.js$ {
     proxy_read_timeout 65s;
     proxy_pass http://127.0.0.1:8081;
 }

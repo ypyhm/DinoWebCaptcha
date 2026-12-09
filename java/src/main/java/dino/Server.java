@@ -34,7 +34,7 @@ public final class Server {
     static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final Pattern ID = Pattern.compile("[a-f0-9]{64}");
     private static final Pattern GEN = Pattern.compile("[a-f0-9]{16}");
-    private static final Pattern CHUNK = Pattern.compile("/widget-chunks/([a-f0-9]{16})/(b[a-f0-9]{12})\\.js");
+    private static final Pattern CHUNK = Pattern.compile("/widget-chunks/([a-f0-9]{16})/bundle");
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final HexFormat HEX = HexFormat.of();
     private static final Set<String> STAGES = Set.of("/api/init", "/api/puzzle", "/api/verify", "/api/token");
@@ -529,7 +529,7 @@ public final class Server {
     }
 
     private byte[] widget() throws Exception {
-        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v4"); var row = query.executeQuery()) {
+        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_pow"); var row = query.executeQuery()) {
             if (row.next()) return utf8(row.getString(1));
         }
         var process = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/generations.cjs").toString(), database.toString())
@@ -555,7 +555,7 @@ public final class Server {
             String path = exchange.getRequestURI().getRawPath();
             Result result;
             try {
-                if (path.equals("/widget.js") && exchange.getRequestMethod().equals("GET")) {
+                if ((path.equals("/load.js") || path.equals("/widget.js")) && exchange.getRequestMethod().equals("GET")) {
                     send(exchange, 200, "text/javascript", widget());
                     return;
                 }
@@ -565,12 +565,22 @@ public final class Server {
                 }
                 var chunk = CHUNK.matcher(path);
                 if (chunk.matches() && exchange.getRequestMethod().equals("GET")) {
-                    try (var db = connect();
-                         var query = prepare(db, "SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?", chunk.group(1), chunk.group(2));
-                         var row = query.executeQuery()) {
-                        if (!row.next()) throw new ApiError(404, "not_found");
-                        send(exchange, 200, "text/javascript", utf8(row.getString(1)));
+                    String salt = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Salt"), "");
+                    String nonce = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Nonce"), "");
+                    var helper = new ProcessBuilder(env("DINO_NODE","node"), root.resolve("web/delivery.cjs").toString(),
+                            database.toString(), chunk.group(1), salt, nonce).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+                    try {
+                        var output = CompletableFuture.supplyAsync(() -> {
+                            try (var stream = helper.getInputStream()) { return stream.readNBytes(400000); }
+                            catch (IOException error) { throw new java.io.UncheckedIOException(error); }
+                        });
+                        byte[] wire = output.get(8, TimeUnit.SECONDS);
+                        if (!helper.waitFor(1, TimeUnit.SECONDS) || helper.exitValue() != 0) throw new IOException();
+                        var delivery = JSON.fromJson(new String(wire, StandardCharsets.UTF_8), JsonObject.class);
+                        send(exchange, delivery.get("status").getAsInt(), "application/json", utf8(JSON.toJson(delivery.get("body"))));
                         return;
+                    } finally {
+                        if (helper.isAlive()) helper.destroyForcibly();
                     }
                 }
                 if (!STAGES.contains(path)) throw new ApiError(404, "not_found");

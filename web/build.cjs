@@ -5,6 +5,7 @@ const {obfuscate} = require('javascript-obfuscator');
 const {minify_sync: minify} = require('terser');
 const {build: split} = require('./split_captcha');
 const {renameBindings, bindingPattern} = require('./rename_captcha');
+const notice = '/*! DinoWebCaptcha | Copyright (c) 2026 DinoCaptcha contributors | Noncommercial license | See LICENSE and widget.src.js */';
 const {targetBytes} = require('./size-profile.json');
 
 function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'original') {
@@ -16,8 +17,10 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
     const other = parseInt(generation.slice(2, 4), 16) % 7;
     const profiles = [first, other + Number(other >= first)];
     const core = readFileSync(path.join(__dirname, 'hashwx-core.cjs'), 'utf8').split("if (typeof module")[0];
+    const solver = readFileSync(path.join(__dirname, 'hashwx-solver.js'), 'utf8');
     const raw = readFileSync(path.join(__dirname, 'widget.src.js'), 'utf8')
         .replace('/* DINO_HASHWX_CORE */', () => core)
+        .replace('/* DINO_HASHWX_SOLVER */', () => solver)
         .replace('DINO_TRANSPORT_PUBLIC_KEY', JSON.stringify(publicKey.toString('base64')))
         .replace('DINO_MESSAGE_LAYERS', JSON.stringify(profiles.map(id => [
             id, id & 2 ? 'SHA-512' : 'SHA-256', id & 1 ? 32 : 16, Boolean(id & 4),
@@ -44,7 +47,7 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
         const iv = randomBytes(12);
         const cipher = createCipheriv('aes-256-gcm', key, iv);
         const data = Buffer.concat([iv, cipher.update(code), cipher.final(), cipher.getAuthTag()]);
-        chunks[id] = '"use strict";\n' + JSON.stringify(data.toString('base64')) + ';\n';
+        chunks[id] = notice + '\n' + '"use strict";\n' + JSON.stringify(data.toString('base64')) + ';\n';
         return {id, hash: createHash('sha256').update(code).digest('hex')};
     });
     for (let i = blocks.length - 1; i > 0; i--) {
@@ -52,7 +55,8 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
         [blocks[i], blocks[j]] = [blocks[j], blocks[i]];
     }
 
-    const loader = readFileSync(path.join(__dirname, 'widget-loader.js'), 'utf8');
+    const loader = readFileSync(path.join(__dirname, 'widget-loader.js'), 'utf8').replace('/* DINO_HASHWX_CORE */', () => core)
+        .replace('/* DINO_HASHWX_SOLVER */', () => solver);
     const compact = minify(loader, {mangle: false}).code;
     const compiled = obfuscate(renameBindings(compact, [], 1), {
         compact: true, identifierNamesGenerator: 'mangled', identifiersPrefix: '_dinoLoader', renameGlobals: false,
@@ -63,7 +67,7 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
     }).getObfuscatedCode();
     const marker = /\bDINO_WIDGET_GENERATION\b/g;
     if ((compiled.match(marker) || []).length !== 1) throw new Error('Invalid widget loader');
-    const output = '/*! DinoWebCaptcha | Copyright (c) 2026 DinoCaptcha contributors. Noncommercial license. See widget.src.js and LICENSE. */\n' +
+    const output = notice + '\n' +
         compiled.replace(marker, () => JSON.stringify({key: seed.toString('hex'), blocks, generation})) + '\n';
     const size = Object.values(chunks).reduce((total, chunk) => total + Buffer.byteLength(chunk), Buffer.byteLength(output));
     if (size > targetBytes) throw new Error(`The loader and JS chunks exceed ${targetBytes} bytes in total`);
@@ -76,7 +80,7 @@ if (require.main === module) {
     const parts = path.join(directory, 'widget-chunks', generation);
     mkdirSync(parts, {recursive: true});
     for (const [id, source] of Object.entries(chunks)) writeFileSync(path.join(parts, id + '.js'), source, {flag: 'wx'});
-    const target = path.join(directory, 'widget.js');
+    const target = path.join(directory, 'load.js');
     const temporary = target + '.' + randomBytes(6).toString('hex') + '.tmp';
     try {
         writeFileSync(temporary, output, {flag: 'wx'});

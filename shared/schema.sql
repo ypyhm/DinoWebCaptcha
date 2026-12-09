@@ -61,15 +61,20 @@ CREATE VIEW IF NOT EXISTS runtime_policy AS
         ip_limit, outside_limit, fingerprint_limit AS fp_limit, retired_weight, scatter,
         ipnet_enabled AS ipnet, ipnet_per_minute AS ipnet_rate, rotation_request, rotation_applied
  FROM configuration WHERE id=1;
-CREATE VIEW IF NOT EXISTS current_widget_v4 AS
+CREATE TABLE IF NOT EXISTS widget_delivery (
+  salt TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS widget_delivery_expiry ON widget_delivery(expires);
+CREATE TABLE IF NOT EXISTS widget_protected_generations (generation TEXT PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS current_widget_pow AS
  SELECT g.widget FROM js_generations g CROSS JOIN runtime_policy p
  WHERE g.retired IS NULL AND g.created+p.lifetime-p.lead>CAST(strftime('%s','now') AS INTEGER)
    AND g.successes<p.successes AND p.rotation_request=p.rotation_applied
-   AND EXISTS (SELECT 1 FROM js_transport_keys_v4 k WHERE k.generation=g.id)
+   AND EXISTS (SELECT 1 FROM widget_protected_generations k WHERE k.generation=g.id)
    AND EXISTS (SELECT 1 FROM js_chunks c WHERE c.generation=g.id);
-CREATE VIEW IF NOT EXISTS active_widget_chunks_v4 AS
+CREATE VIEW IF NOT EXISTS protected_widget_chunks AS
  SELECT c.generation,c.id,c.source FROM js_chunks c
- JOIN js_generations g ON g.id=c.generation JOIN js_transport_keys_v4 k ON k.generation=g.id CROSS JOIN runtime_policy
+ JOIN js_generations g ON g.id=c.generation JOIN widget_protected_generations k ON k.generation=g.id CROSS JOIN runtime_policy
  WHERE coalesce(g.retired,g.created+lifetime)>CAST(strftime('%s','now') AS INTEGER);
 CREATE TABLE IF NOT EXISTS backgrounds (id INTEGER PRIMARY KEY, rgb BLOB NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ip_regions (

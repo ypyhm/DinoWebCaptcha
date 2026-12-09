@@ -135,7 +135,7 @@ func randomBytes(n int) []byte {
 
 var idPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var generationPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
-var chunkPath = regexp.MustCompile(`^/widget-chunks/([a-f0-9]{16})/(b[a-f0-9]{12})\.js$`)
+var chunkPath = regexp.MustCompile(`^/widget-chunks/([a-f0-9]{16})/bundle$`)
 
 type payload map[string]json.RawMessage
 
@@ -751,25 +751,26 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if part := chunkPath.FindStringSubmatch(r.URL.Path); part != nil && r.Method == http.MethodGet {
-		var source string
-		err := s.db.QueryRowContext(r.Context(), "SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?", part[1], part[2]).Scan(&source)
-		if errors.Is(err, sql.ErrNoRows) {
-			writeJSON(w, 404, map[string]any{"error": "not_found"})
-			return
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		bytes, err := exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/delivery.cjs"),
+			s.database, part[1], r.Header.Get("X-Dino-Salt"), r.Header.Get("X-Dino-Nonce")).Output()
+		var result struct {
+			Status int
+			Body   map[string]any
 		}
-		if err != nil {
+		if err != nil || json.Unmarshal(bytes, &result) != nil {
 			writeJSON(w, 503, map[string]any{"error": "unavailable"})
-			return
+		} else {
+			writeJSON(w, result.Status, result.Body)
 		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		_, _ = io.WriteString(w, source)
 		return
 	}
-	if r.URL.Path == "/widget.js" && r.Method == http.MethodGet {
+	if (r.URL.Path == "/load.js" || r.URL.Path == "/widget.js") && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		var js []byte
-		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v4").Scan(&js)
+		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_pow").Scan(&js)
 		if errors.Is(err, sql.ErrNoRows) {
 			js, err = exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/generations.cjs"), s.database).Output()
 		}
