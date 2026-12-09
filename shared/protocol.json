@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "modes": ["slider", "slider-v2", "click", "curve", "text", "icon"],
   "environment_probes": [
     "canvas", "pointer", "touch", "wasm",

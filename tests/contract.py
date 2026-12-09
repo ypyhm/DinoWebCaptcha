@@ -36,7 +36,7 @@ def client_data(init):
 
 
 def aad(stage, direction, key_id, nonce=""):
-    return f"dino-v4|{stage}|{direction}|{key_id}|{nonce}".encode()
+    return f"dino-v5|{stage}|{direction}|{key_id}|{nonce}".encode()
 
 
 def request(url, data=None, authorization=None, extra=None):
@@ -56,7 +56,12 @@ def layer(key, ident, index, context, iv, data, decrypt):
     first = int(ident[:2], 16) & 7
     other = int(ident[2:4], 16) % 7
     variant = first if index == 0 else other + (other >= first)
-    associated = context + f"|{index}|{variant}".encode()
+    config = int(ident[4 + 2 * index:6 + 2 * index], 16) % 6
+    associated = context + f"|{index}|{variant}|{config}".encode()
+    digest_name = ("sha256", "sha384", "sha512")[config % 3]
+    key = hmac_digest(key, f"suite|{variant}|".encode() + associated, digest_name)
+    if config >= 3:
+        key = hmac_digest(key, b"expand|" + associated, digest_name)
     key = hmac_digest(key, associated, "sha512" if variant & 2 else "sha256")[:32 if variant & 1 else 16]
     if decrypt and variant & 4:
         half = (len(data) + 1) // 2
@@ -82,7 +87,7 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None):
         sealed = layer(key, ident, 1, context, iv, payload, False)
     else:
         sealed = AESGCM(key).encrypt(iv, payload, context)
-    body = {"v": 4, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
+    body = {"v": 5, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
     if client:
         body.update(generation=ident, client=client)
     auth = "Bearer " + SECRET if stage == "token" else None
@@ -104,6 +109,7 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None):
 def verify_contract(base, db):
     assert request(base + "/")[0] == 404
     assert request(base + "/config.php")[0] == 404
+    assert request(base + "/widget.js")[0] == 404
     assert request(base + "/shared/schema.sql")[0] == 404
     status, wasm = request(base + "/hashwx.wasm")
     assert status == 200 and sha256(wasm).hexdigest() == "b1a0dbb3ef444d3c7069e0a5e0a0273ffa4cf8fef62cbbe43761c02f7cd6aff5"
@@ -158,7 +164,7 @@ def verify_contract(base, db):
     def init_for(mode, gen=None, expected=200, extra=None):
         ident = gen or generation
         with closing(sqlite3.connect(db)) as storage:
-            pem, = storage.execute("SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", (ident,)).fetchone()
+            pem, = storage.execute("SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", (ident,)).fetchone()
         public = serialization.load_pem_private_key(pem.encode(), password=None).public_key()
         browser = ec.generate_private_key(ec.SECP256R1())
         key = browser.exchange(ec.ECDH(), public)
@@ -182,11 +188,11 @@ def verify_contract(base, db):
         return exchange(base, "puzzle", payload, session), payload
 
     assert request(base + "/api/init")[0] == 405
-    for version in (1, 2, 3, 4):
+    for version in (1, 2, 3, 4, 5):
         assert request(base + "/api/init", {"v": version, "mode": "click", "generation": generation})[0] == 400
     for removed in ("vt", "vt-opposite"):
         assert init_for(removed, expected=400)["error"] == "invalid_mode"
-    assert request(base + "/api/token", {"v": 4})[0] == 401
+    assert request(base + "/api/token", {"v": 5})[0] == 401
     service = "", sha256(("dino-token-v1|" + SECRET).encode()).digest()
     for mode in MODES:
         with closing(sqlite3.connect(db)) as storage, storage:
@@ -195,7 +201,7 @@ def verify_contract(base, db):
         assert set(init) == {"id", "key", "probes"}
         client = client_data(init)
         session = init["id"], b64decode(init["key"])
-        assert request(base + "/api/puzzle", {"v": 4, "id": session[0], **client})[0] == 400
+        assert request(base + "/api/puzzle", {"v": 5, "id": session[0], **client})[0] == 400
         assert exchange(base, "verify", {"answer": True}, session, 409)["error"] == "challenge_unavailable"
         if mode == "click":
             first, second = init["probes"][:2]
@@ -256,7 +262,7 @@ def verify_contract(base, db):
         def try_redeem():
             iv = secrets.token_bytes(12)
             data = AESGCM(service[1]).encrypt(iv, json.dumps({"token": token}).encode(), aad("token", "request", ""))
-            return request(base + "/api/token", {"v": 4, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
+            return request(base + "/api/token", {"v": 5, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
                            "Bearer " + SECRET)[0]
         assert sorted(job.result() for job in (pool.submit(try_redeem), pool.submit(try_redeem))) == [200, 400]
 

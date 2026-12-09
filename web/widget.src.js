@@ -91,10 +91,16 @@
         },
 
         async __MN_layer__(operation, secret, layer, context, iv, bytes) {
-            const [profile, hash, length, parity] = DINO_MESSAGE_LAYERS[layer];
-            const aad = encode(context + '|' + layer + '|' + profile);
-            const hmac = await crypto.subtle.importKey('raw', secret, {name: 'HMAC', hash}, false, ['sign']);
-            const material = await crypto.subtle.sign('HMAC', hmac, aad);
+            const [profile, hash, length, parity, config] = DINO_MESSAGE_LAYERS[layer];
+            context += '|' + layer + '|' + profile + '|' + config;
+            const aad = encode(context);
+            const configHash = ['SHA-256', 'SHA-384', 'SHA-512'][config % 3];
+            const derive = async (key, digest, data) => {
+                const hmac = await crypto.subtle.importKey('raw', key, {name: 'HMAC', hash: digest}, false, ['sign']);
+                return crypto.subtle.sign('HMAC', hmac, data);
+            };
+            const root = await derive(secret, configHash, encode('suite|' + profile + '|' + context));
+            const material = await derive(config < 3 ? root : await derive(root, configHash, encode('expand|' + context)), hash, aad);
             const key = await crypto.subtle.importKey('raw', material.slice(0, length), 'AES-GCM', false, [operation]);
             const alg = {name: 'AES-GCM', iv, additionalData: aad};
             if (operation === 'encrypt') {
@@ -117,17 +123,17 @@
         async __MN_sealRequest__(stage, body, session) {
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const innerIv = crypto.getRandomValues(new Uint8Array(12));
-            const aad = `dino-v4|${stage}|request|${session.id}|`;
+            const aad = `dino-v5|${stage}|request|${session.id}|`;
             const inner = await this.__MN_layer__('encrypt', session.key, 0, aad, innerIv, encode(JSON.stringify(body)));
             const packed = new Uint8Array(12 + inner.length);
             packed.set(innerIv);
             packed.set(inner, 12);
             const data = await this.__MN_layer__('encrypt', session.key, 1, aad, iv, packed);
-            return {v: 4, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
+            return {v: 5, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
         },
 
         async __MN_openResponse__(stage, session, requestIv, envelope) {
-            const aad = `dino-v4|${stage}|response|${session.id}|${requestIv}`;
+            const aad = `dino-v5|${stage}|response|${session.id}|${requestIv}`;
             const packed = await this.__MN_layer__('decrypt', session.key, 1, aad, from64(envelope.iv), from64(envelope.data));
             const plaintext = await this.__MN_layer__('decrypt', session.key, 0, aad, packed.subarray(0, 12), packed.subarray(12));
             return JSON.parse(new TextDecoder().decode(plaintext));
@@ -172,6 +178,45 @@
             return element;
         },
 
+        __MN_finishPuzzlePiece__(image) {
+            const piece = document.createElement('canvas');
+            piece.width = image.naturalWidth * 2;
+            piece.height = image.naturalHeight * 2;
+            const context = piece.getContext('2d');
+            context.imageSmoothingQuality = 'high';
+            context.filter = 'blur(0.65px)';
+            context.drawImage(image, 0, 0, piece.width, piece.height);
+            context.filter = 'none';
+
+            const highlight = context.createLinearGradient(piece.width, 0, 0, piece.height);
+            highlight.addColorStop(0, 'rgba(255,255,255,.48)');
+            highlight.addColorStop(.28, 'rgba(255,255,255,.24)');
+            highlight.addColorStop(.68, 'rgba(255,255,255,0)');
+            context.globalCompositeOperation = 'source-atop';
+            context.fillStyle = highlight;
+            context.fillRect(0, 0, piece.width, piece.height);
+
+            const edge = document.createElement('canvas');
+            edge.width = piece.width;
+            edge.height = piece.height;
+            const rim = edge.getContext('2d');
+            rim.imageSmoothingQuality = 'high';
+            const drawRim = (offsetX, offsetY, color) => {
+                rim.globalCompositeOperation = 'source-over';
+                rim.clearRect(0, 0, edge.width, edge.height);
+                rim.drawImage(image, 0, 0, edge.width, edge.height);
+                rim.globalCompositeOperation = 'destination-out';
+                rim.drawImage(image, offsetX, offsetY, edge.width, edge.height);
+                rim.globalCompositeOperation = 'source-in';
+                rim.fillStyle = color;
+                rim.fillRect(0, 0, edge.width, edge.height);
+                context.drawImage(edge, 0, 0);
+            };
+            drawRim(-1.4, 1.4, 'rgba(255,255,255,.38)');
+            drawRim(1.4, -1.4, 'rgba(16,24,40,.28)');
+            return piece;
+        },
+
         async __MN_render__(board, container, signal) {
             const canvas = document.createElement('canvas');
             canvas.width = 300;
@@ -185,6 +230,8 @@
             if (piece) piece.src = 'data:image/png;base64,' + board.piece;
             await Promise.all(piece ? [background.decode(), piece.decode()] : [background.decode()]);
             signal.throwIfAborted();
+            const finishedPiece = piece ? this.__MN_finishPuzzlePiece__(piece) : null;
+            context.imageSmoothingQuality = 'high';
             container.append(canvas);
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
@@ -227,7 +274,7 @@
                     context.save();
                     context.translate(value + half, board.y + half - bend * 4 * t * (1 - t));
                     context.rotate(Math.atan(-bend * 4 * (1 - 2 * t) / span));
-                    context.drawImage(piece, -half, -half);
+                    context.drawImage(finishedPiece, -half, -half, board.size, board.size);
                     context.restore();
                 } else {
                     context.beginPath();

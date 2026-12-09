@@ -60,14 +60,19 @@ def identifier(value):
 
 
 def aad(stage, direction, challenge_id, nonce=""):
-    return f"dino-v4|{stage}|{direction}|{challenge_id}|{nonce}".encode()
+    return f"dino-v5|{stage}|{direction}|{challenge_id}|{nonce}".encode()
 
 
 def message_layer(key, challenge_id, index, context, iv, data, decrypt):
     first = int(challenge_id[:2], 16) & 7
     other = int(challenge_id[2:4], 16) % 7
     profile = first if index == 0 else other + (other >= first)
-    associated = context + f"|{index}|{profile}".encode()
+    config = int(challenge_id[4 + 2 * index:6 + 2 * index], 16) % 6
+    associated = context + f"|{index}|{profile}|{config}".encode()
+    digest_name = ("sha256", "sha384", "sha512")[config % 3]
+    key = hmac_digest(key, f"suite|{profile}|".encode() + associated, digest_name)
+    if config >= 3:
+        key = hmac_digest(key, b"expand|" + associated, digest_name)
     material = hmac_digest(key, associated, "sha512" if profile & 2 else "sha256")
     cipher = AESGCM(material[:32 if profile & 1 else 16])
     if decrypt:
@@ -105,7 +110,7 @@ def protect(db, stage, data, now, auth):
         challenge_id = data.get("generation")
         if not isinstance(challenge_id, str) or not re.fullmatch(r"[0-9a-f]{16}", challenge_id):
             raise ApiError(409, "generation_expired")
-        row = db.execute("SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", (challenge_id,)).fetchone()
+        row = db.execute("SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", (challenge_id,)).fetchone()
         if not row:
             raise ApiError(409, "generation_expired")
         try:
@@ -326,9 +331,9 @@ def process(environ):
             return encode(result["body"]), result["status"], "application/json; charset=utf-8", ()
         except (OSError, subprocess.SubprocessError, ValueError):
             raise ApiError(503, "unavailable") from None
-    if path in ("/load.js", "/widget.js") and method == "GET":
+    if path == "/load.js" and method == "GET":
         with closing(connection()) as db:
-            ready = db.execute("SELECT widget FROM current_widget_pow").fetchone()
+            ready = db.execute("SELECT widget FROM current_widget_v5").fetchone()
         if ready:
             return ready["widget"].encode(), 200, "text/javascript; charset=utf-8", ()
         try:

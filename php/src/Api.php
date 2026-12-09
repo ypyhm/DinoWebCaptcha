@@ -11,7 +11,7 @@ final class ApiError extends RuntimeException
 
 final class Api
 {
-    public const VERSION = 4;
+    public const VERSION = 5;
     public readonly PDO $db;
     public readonly int $now;
     public string $ip = '';
@@ -123,7 +123,11 @@ final class Api
             $first = hexdec(substr($id, 0, 2)) & 7;
             $other = hexdec(substr($id, 2, 2)) % 7;
             $profile = $index === 0 ? $first : $other + (int)($other >= $first);
-            $context .= "|$index|$profile";
+            $config = hexdec(substr($id, 4 + 2 * $index, 2)) % 6;
+            $context .= "|$index|$profile|$config";
+            $digest = ['sha256', 'sha384', 'sha512'][$config % 3];
+            $key = hash_hmac($digest, "suite|$profile|$context", $key, true);
+            if ($config >= 3) $key = hash_hmac($digest, 'expand|' . $context, $key, true);
             $key = substr(hash_hmac($profile & 2 ? 'sha512' : 'sha256', $context, $key, true), 0, $profile & 1 ? 32 : 16);
         }
         $algorithm = 'aes-' . (strlen($key) * 8) . '-gcm';
@@ -144,7 +148,7 @@ final class Api
         if ($stage === 'init') {
             $id = $input->generation ?? null;
             if (!is_string($id) || preg_match('/\A[0-9a-f]{16}\z/', $id) !== 1) throw new ApiError('generation_expired', 409);
-            $row = $this->row('SELECT private_key FROM js_transport_keys_v4 WHERE generation=?', $id);
+            $row = $this->row('SELECT private_key FROM js_transport_keys_v5 WHERE generation=?', $id);
             if (!$row) throw new ApiError('generation_expired', 409);
             $client = $input->client ?? null;
             $der = is_string($client) && strlen($client) <= 256 ? base64_decode($client, true) : false;
@@ -169,7 +173,7 @@ final class Api
         $ciphertext = is_string($data) && strlen($data) <= 1024 ? base64_decode($data, true) : false;
         if ($iv === false || strlen($iv) !== 12 || base64_encode($iv) !== $requestIv || $ciphertext === false ||
             strlen($ciphertext) <= 16 || base64_encode($ciphertext) !== $data) throw new ApiError('invalid_envelope', 400);
-        $context = "dino-v4|$stage|request|$id|";
+        $context = "dino-v5|$stage|request|$id|";
         $plain = self::crypt($key, $iv, $ciphertext, $context, true, $id, 1);
         if ($id !== '' && $plain !== false) {
             $plain = self::crypt($key, substr($plain, 0, 12), substr($plain, 12), $context, true, $id, 0);
@@ -179,7 +183,7 @@ final class Api
         if ($stage === 'init') $request->generation = $id;
         $this->wrap = static function (array $body) use ($key, $stage, $id, $requestIv): array {
             $iv = random_bytes(12);
-            $context = "dino-v4|$stage|response|$id|$requestIv";
+            $context = "dino-v5|$stage|response|$id|$requestIv";
             $clear = json_encode($body, JSON_THROW_ON_ERROR);
             if ($id !== '') {
                 $inner = random_bytes(12);

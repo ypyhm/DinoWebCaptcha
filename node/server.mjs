@@ -33,7 +33,7 @@ function bytes(value) {
     if (typeof value !== 'string' || value.length > 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
     return Buffer.from(value, 'base64');
 }
-const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v4|${stage}|${direction}|${id}|${nonce}`);
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v5|${stage}|${direction}|${id}|${nonce}`);
 function parity(data, inverse) {
     const output = Buffer.alloc(data.length);
     const half = Math.ceil(data.length / 2);
@@ -47,9 +47,13 @@ function layer(key, id, index, context, iv, data, decrypt) {
     const first = parseInt(id.slice(0, 2), 16) & 7;
     const other = parseInt(id.slice(2, 4), 16) % 7;
     const profile = index === 0 ? first : other + Number(other >= first);
-    const associated = Buffer.concat([context, Buffer.from(`|${index}|${profile}`)]);
+    const config = parseInt(id.slice(4 + 2 * index, 6 + 2 * index), 16) % 6;
+    const associated = Buffer.concat([context, Buffer.from(`|${index}|${profile}|${config}`)]);
+    const digest = ['sha256', 'sha384', 'sha512'][config % 3];
+    const intermediate = createHmac(digest, key).update('suite|' + profile + '|').update(associated).digest();
+    const root = config < 3 ? intermediate : createHmac(digest, intermediate).update('expand|').update(associated).digest();
     const length = profile & 1 ? 32 : 16;
-    const material = createHmac(profile & 2 ? 'sha512' : 'sha256', key).update(associated).digest().subarray(0, length);
+    const material = createHmac(profile & 2 ? 'sha512' : 'sha256', root).update(associated).digest().subarray(0, length);
     return crypt(material, associated, iv, data, decrypt, Boolean(profile & 4));
 }
 function crypt(key, associated, iv, data, decrypt, shuffle = false) {
@@ -96,7 +100,7 @@ function protectedRequest(stage, input, now, request) {
     if (stage === 'init') {
         const id = input.generation;
         if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) throw fail(409, 'generation_expired');
-        const row = query('SELECT private_key FROM js_transport_keys_v4 WHERE generation=?', id);
+        const row = query('SELECT private_key FROM js_transport_keys_v5 WHERE generation=?', id);
         if (!row) throw fail(409, 'generation_expired');
         let key;
         try {
@@ -275,10 +279,10 @@ const server = createServer(async (request, response) => {
             return json(response, 503, {error: 'unavailable'});
         }
     }
-    if ((url === '/load.js' || url === '/widget.js') && request.method === 'GET') {
+    if ((url === '/load.js') && request.method === 'GET') {
         let widget;
         try {
-            widget = query('SELECT widget FROM current_widget_pow')?.widget;
+            widget = query('SELECT widget FROM current_widget_v5')?.widget;
             if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
                 {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
         } catch (error) {

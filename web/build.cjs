@@ -22,8 +22,9 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
         .replace('/* DINO_HASHWX_CORE */', () => core)
         .replace('/* DINO_HASHWX_SOLVER */', () => solver)
         .replace('DINO_TRANSPORT_PUBLIC_KEY', JSON.stringify(publicKey.toString('base64')))
-        .replace('DINO_MESSAGE_LAYERS', JSON.stringify(profiles.map(id => [
+        .replace('DINO_MESSAGE_LAYERS', JSON.stringify(profiles.map((id, index) => [
             id, id & 2 ? 'SHA-512' : 'SHA-256', id & 1 ? 32 : 16, Boolean(id & 4),
+            parseInt(generation.slice(4 + 2 * index, 6 + 2 * index), 16) % 6,
         ])));
     const names = new Map();
     const used = new Set();

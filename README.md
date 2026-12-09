@@ -67,7 +67,7 @@ mkdir -p var
 </script>
 ```
 
-业务后端在执行受保护的操作之前调用 `POST /api/token` 核销令牌。令牌有效期为 120 秒，可核销一次。调用示例见 [部署指南](docs/DEPLOYMENT.md)，字段和 v4 封包见 [接口协议](docs/API.md)。
+业务后端在执行受保护的操作之前调用 `POST /api/token` 核销令牌。令牌有效期为 120 秒，可核销一次。调用示例见 [部署指南](docs/DEPLOYMENT.md)，字段和 v5 封包见 [接口协议](docs/API.md)。
 
 ## 源码与构建
 

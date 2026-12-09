@@ -157,7 +157,20 @@ public final class Server {
             int first = Integer.parseInt(id.substring(0, 2), 16) & 7;
             int other = Integer.parseInt(id.substring(2, 4), 16) % 7;
             profile = index == 0 ? first : other + (other >= first ? 1 : 0);
-            context += "|" + index + "|" + profile;
+            int config = Integer.parseInt(id.substring(4 + 2 * index, 6 + 2 * index), 16) % 6;
+            context += "|" + index + "|" + profile + "|" + config;
+            String configHash = switch (config % 3) {
+                case 0 -> "HmacSHA256";
+                case 1 -> "HmacSHA384";
+                default -> "HmacSHA512";
+            };
+            Mac derived = Mac.getInstance(configHash);
+            derived.init(new SecretKeySpec(key, configHash));
+            key = derived.doFinal(utf8("suite|" + profile + "|" + context));
+            if (config >= 3) {
+                derived.init(new SecretKeySpec(key, configHash));
+                key = derived.doFinal(utf8("expand|" + context));
+            }
             String digest = (profile & 2) == 0 ? "HmacSHA256" : "HmacSHA512";
             Mac hmac = Mac.getInstance(digest);
             hmac.init(new SecretKeySpec(key, digest));
@@ -170,7 +183,7 @@ public final class Server {
     }
 
     private static String aad(String stage, String direction, String id, String nonce) {
-        return String.join("|", "dino-v4", stage, direction, id, nonce);
+        return String.join("|", "dino-v5", stage, direction, id, nonce);
     }
 
     private static JsonElement parse(byte[] body) throws IOException {
@@ -197,7 +210,7 @@ public final class Server {
         if (stage.equals("init")) {
             id = text(data, "generation");
             if (!GEN.matcher(id).matches()) throw new ApiError(409, "generation_expired");
-            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", id);
+            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", id);
                  var row = query.executeQuery()) {
                 if (!row.next()) throw new ApiError(409, "generation_expired");
                 key = bootstrapKey(row.getString(1), text(data, "client"));
@@ -529,7 +542,7 @@ public final class Server {
     }
 
     private byte[] widget() throws Exception {
-        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_pow"); var row = query.executeQuery()) {
+        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v5"); var row = query.executeQuery()) {
             if (row.next()) return utf8(row.getString(1));
         }
         var process = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/generations.cjs").toString(), database.toString())
@@ -555,7 +568,7 @@ public final class Server {
             String path = exchange.getRequestURI().getRawPath();
             Result result;
             try {
-                if ((path.equals("/load.js") || path.equals("/widget.js")) && exchange.getRequestMethod().equals("GET")) {
+                if ((path.equals("/load.js")) && exchange.getRequestMethod().equals("GET")) {
                     send(exchange, 200, "text/javascript", widget());
                     return;
                 }

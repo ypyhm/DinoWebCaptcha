@@ -162,7 +162,7 @@ type envelope struct {
 }
 
 func aad(stage, direction, id, nonce string) []byte {
-	return []byte("dino-v4|" + stage + "|" + direction + "|" + id + "|" + nonce)
+	return []byte("dino-v5|" + stage + "|" + direction + "|" + id + "|" + nonce)
 }
 
 func messageLayer(key []byte, id string, index int, context, iv, data []byte, decrypt bool) ([]byte, error) {
@@ -179,7 +179,20 @@ func messageLayer(key []byte, id string, index int, context, iv, data []byte, de
 		if index == 1 {
 			profile = other
 		}
-		context = fmt.Appendf(context, "|%d|%d", index, profile)
+		config, _ := strconv.ParseUint(id[4+2*index:6+2*index], 16, 8)
+		config %= 6
+		context = fmt.Appendf(context, "|%d|%d|%d", index, profile, config)
+		options := []func() hash.Hash{sha256.New, sha512.New384, sha512.New}
+		pre := hmac.New(options[config%3], key)
+		fmt.Fprintf(pre, "suite|%d|", profile)
+		pre.Write(context)
+		key = pre.Sum(nil)
+		if config >= 3 {
+			pre = hmac.New(options[config%3], key)
+			pre.Write([]byte("expand|"))
+			pre.Write(context)
+			key = pre.Sum(nil)
+		}
 		var digest func() hash.Hash = sha256.New
 		if profile&2 != 0 {
 			digest = sha512.New
@@ -270,7 +283,7 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
 		var private string
-		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", id).Scan(&private)
+		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v5 WHERE generation=?", id).Scan(&private)
 		if errors.Is(err, sql.ErrNoRows) {
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
@@ -766,11 +779,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if (r.URL.Path == "/load.js" || r.URL.Path == "/widget.js") && r.Method == http.MethodGet {
+	if (r.URL.Path == "/load.js") && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		var js []byte
-		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_pow").Scan(&js)
+		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v5").Scan(&js)
 		if errors.Is(err, sql.ErrNoRows) {
 			js, err = exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/generations.cjs"), s.database).Output()
 		}

@@ -11,7 +11,7 @@ if ($path === '/hashwx.wasm' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
     readfile($file);
     return;
 }
-if (in_array($path, ['/load.js', '/widget.js'], true) && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+if ($path === '/load.js' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
     require __DIR__ . '/public/widget.php';
     return;
 }

@@ -22,11 +22,11 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | `DINO_ADMIN_SECRET` | 管理后台单独使用的密钥，至少 32 字节 |
 | `DINO_IMAGE_API_KEY` / `DINO_IMAGE_MODEL` | 可选。智谱图像生成凭据和模型名 |
 
-## 升级至通信协议 v4
+## 升级至通信协议 v5
 
-同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v3 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v4 JS。切换后让已打开的验证页面刷新加载器。
+同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v4 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v5 JS。切换后让已打开的验证页面刷新加载器。
 
-数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v4 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v4 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
+数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v5 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v5 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
 
 ## 数据库结构与升级
 
@@ -37,7 +37,7 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | `configuration` | 单行运行配置。分钟数、限流阈值和开关使用有约束的整数列 |
 | `challenges`、`hashwx_gates`、`tokens` | 有效期内的验证会话、握手和工作量参数，以及一次性业务令牌 |
 | `reputation` | 短期来源和设备信誉分 |
-| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v4` | JS 代、分块、跨进程构建锁与代际私钥 |
+| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v5` | JS 代、分块、跨进程构建锁与代际私钥 |
 | `limits`、`ip_regions`、`backgrounds` | 限流计数、地区查询队列和缓存、题图背景 |
 
 首次安装可以直接启动服务，由后端建表。需要预先初始化时，从仓库根目录执行以下命令。使用 SQLite 3.37 或更新版本。
@@ -66,7 +66,7 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 
 ## 加载器与资源证明
 
-业务页引用 `/load.js`。旧的 `/widget.js` 接入地址仍可使用。更新时将 `web/delivery.cjs` 与 `shared/schema.sql` 一同部署。首次启动会生成符合新格式的 JS 代。旧格式的分块 URL 返回 404。
+业务页引用 `/load.js`。旧 `/widget.js` 已停用。更新时将 `web/delivery.cjs` 与 `shared/schema.sql` 一同部署。首次启动会生成符合新格式的 JS 代。旧格式的分块 URL 返回 404。
 
 反向代理应转发 `/widget-chunks/` 及 `X-Dino-Salt`、`X-Dino-Nonce` 请求头。此路径使用 `Cache-Control: no-store`，CDN 不应缓存挑战或资源响应。加载器仍要公开下发，浏览器才能解题。业务 JS 在验证资源证明后发放。
 
@@ -128,7 +128,7 @@ location = /hashwx.wasm {
     default_type application/wasm;
 }
 
-location ~ ^/(load|widget)\.js$ {
+location = /load.js {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/widget.php;
     fastcgi_read_timeout 65s;
@@ -170,7 +170,7 @@ location = /hashwx.wasm {
     proxy_pass http://127.0.0.1:8081;
 }
 
-location ~ ^/(load|widget)\.js$ {
+location = /load.js {
     proxy_read_timeout 65s;
     proxy_pass http://127.0.0.1:8081;
 }
@@ -215,8 +215,8 @@ def redeem(url, token):
     aead = AESGCM(key)
     nonce = os.urandom(12)
     iv = base64.b64encode(nonce).decode()
-    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v4|token|request||")
-    packet = {"v": 4, "iv": iv, "data": base64.b64encode(cipher).decode()}
+    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v5|token|request||")
+    packet = {"v": 5, "iv": iv, "data": base64.b64encode(cipher).decode()}
     req = Request(url.rstrip("/") + "/api/token", data=json.dumps(packet).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + secret,
@@ -227,7 +227,7 @@ def redeem(url, token):
     except HTTPError:
         return False
     plaintext = aead.decrypt(base64.b64decode(envelope["iv"]), base64.b64decode(envelope["data"]),
-                             ("dino-v4|token|response||" + iv).encode())
+                             ("dino-v5|token|response||" + iv).encode())
     return json.loads(plaintext).get("valid") is True
 ```
 
