@@ -21,8 +21,7 @@ Api::serve('puzzle', static function (Api $api, object $request, string $id): ar
     }
     $gate = $api->gate($id, $request);
     $nonce = $request->nonce ?? null;
-    if (!is_string($nonce) || preg_match('/\A[0-9a-f]{8}\z/', $nonce) !== 1 ||
-        (hexdec(substr(hash('sha256', "dino-pow|$id|{$gate['salt']}|$nonce"), 0, 4)) >> (16 - (int)$gate['difficulty'])) !== 0) {
+    if (!$api->verifyWork($gate, $nonce)) {
         $api->recordReputation($gate, 3);
         throw new ApiError('invalid_proof', 400);
     }

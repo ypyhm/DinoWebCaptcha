@@ -1,5 +1,6 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
+import hashwx from '../web/hashwx.cjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,7 @@ function bytes(value) {
     if (typeof value !== 'string' || value.length > 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
     return Buffer.from(value, 'base64');
 }
-const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v3|${stage}|${direction}|${id}|${nonce}`);
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v4|${stage}|${direction}|${id}|${nonce}`);
 function parity(data, inverse) {
     const output = Buffer.alloc(data.length);
     const half = Math.ceil(data.length / 2);
@@ -94,7 +95,7 @@ function protectedRequest(stage, input, now, request) {
     if (stage === 'init') {
         const id = input.generation;
         if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) throw fail(409, 'generation_expired');
-        const row = query('SELECT private_key FROM js_transport_keys_v3 WHERE generation=?', id);
+        const row = query('SELECT private_key FROM js_transport_keys_v4 WHERE generation=?', id);
         if (!row) throw fail(409, 'generation_expired');
         let key;
         try {
@@ -142,8 +143,7 @@ function issuePuzzle(data, now, id, ip) {
     }
     const gate = requireGate(data, id, now);
     const nonce = data.nonce;
-    if (typeof nonce !== 'string' || !/^[0-9a-f]{8}$/.test(nonce) ||
-        (sha(`dino-pow|${id}|${gate.salt}|${nonce}`).readUInt16BE() >>> (16 - gate.difficulty)) !== 0) {
+    if (!hashwx.verify(gate.salt, nonce, 10000 * 2 ** (gate.difficulty - 10))) {
         recordReputation(gate, 3, now);
         throw fail(400, 'invalid_proof');
     }
@@ -163,7 +163,7 @@ function handshake(data, key, id, address, now, limit) {
         Number(!environment.storage && !environment.worker) + Number(!environment.canvas && !environment.webgl);
     const source = sha(secret + '|reputation|source|' + address).toString('hex');
     const device = sha(secret + '|reputation|device|' + fingerprint).toString('hex');
-    if (query('SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?', id, now)) throw fail(409, 'challenge_unavailable');
+    if (query('SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?', id, now)) throw fail(409, 'challenge_unavailable');
     consumeLimit('fp|' + fingerprint, now, limit, weight);
     const proof = createHmac('sha256', key).update('dino-honey|' + id).digest('hex');
     if (data.website !== '' || typeof data.proof !== 'string' || !tokenPattern.test(data.proof) ||
@@ -174,15 +174,15 @@ function handshake(data, key, id, address, now, limit) {
     const {total} = query('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', source, device, now);
     const difficulty = Math.min(14, 10 + Math.floor(total / 4) + Number(weight >= 4));
     const mark = randomBytes(16).toString('hex');
-    const salt = randomBytes(16).toString('hex');
-    if (!run('INSERT INTO challenge_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING', id, mark, salt, difficulty, source, device, id, now).changes) {
+    const salt = randomBytes(32).toString('hex');
+    if (!run('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING', id, mark, salt, difficulty, source, device, id, now).changes) {
         throw fail(409, 'challenge_unavailable');
     }
-    return {mark, salt, difficulty};
+    return {mark, salt, work: 10000 * 2 ** (difficulty - 10)};
 }
 
 function requireGate(data, id, now) {
-    const gate = query('SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?', id, now);
+    const gate = query('SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?', id, now);
     if (!gate) throw fail(409, 'challenge_unavailable');
     if (typeof data.mark !== 'string' || !/^[0-9a-f]{32}$/.test(data.mark) ||
         !timingSafeEqual(Buffer.from(data.mark), Buffer.from(gate.mark))) {
@@ -255,10 +255,19 @@ function json(response, status, data) {
 const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const url = (request.url ?? '').split('?')[0];
+    if (url === '/hashwx.wasm' && request.method === 'GET') {
+        try {
+            const wasm = readFileSync(hashwx.wasmPath);
+            response.writeHead(200, {'Content-Type': 'application/wasm', 'Cache-Control': 'public, max-age=3600'});
+            return response.end(wasm);
+        } catch {
+            return json(response, 503, {error: 'unavailable'});
+        }
+    }
     const part = /^\/widget-chunks\/([a-f0-9]{16})\/(b[a-f0-9]{12})\.js$/.exec(url);
     if (part && request.method === 'GET') {
         try {
-            const chunk = query('SELECT source FROM active_widget_chunks_v3 WHERE generation=? AND id=?', part[1], part[2]);
+            const chunk = query('SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?', part[1], part[2]);
             if (!chunk) return json(response, 404, {error: 'not_found'});
             response.writeHead(200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, max-age=300, immutable'});
             return response.end(chunk.source);
@@ -269,7 +278,7 @@ const server = createServer(async (request, response) => {
     if (url === '/widget.js' && request.method === 'GET') {
         let widget;
         try {
-            widget = query('SELECT widget FROM current_widget_v3')?.widget;
+            widget = query('SELECT widget FROM current_widget_v4')?.widget;
             if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
                 {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
         } catch (error) {
@@ -308,7 +317,7 @@ const server = createServer(async (request, response) => {
             const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
             consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
         }
-        for (const table of ['challenges', 'tokens', 'limits', 'challenge_gates', 'reputation']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
         json(response, 200, wrap(url === '/api/init' ? handler(secure.data, now, ip) : handler(secure.data, now, secure.id, ip)));

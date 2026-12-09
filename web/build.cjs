@@ -15,7 +15,9 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
     const first = parseInt(generation.slice(0, 2), 16) & 7;
     const other = parseInt(generation.slice(2, 4), 16) % 7;
     const profiles = [first, other + Number(other >= first)];
+    const core = readFileSync(path.join(__dirname, 'hashwx-core.cjs'), 'utf8').split("if (typeof module")[0];
     const raw = readFileSync(path.join(__dirname, 'widget.src.js'), 'utf8')
+        .replace('/* DINO_HASHWX_CORE */', () => core)
         .replace('DINO_TRANSPORT_PUBLIC_KEY', JSON.stringify(publicKey.toString('base64')))
         .replace('DINO_MESSAGE_LAYERS', JSON.stringify(profiles.map(id => [
             id, id & 2 ? 'SHA-512' : 'SHA-256', id & 1 ? 32 : 16, Boolean(id & 4),

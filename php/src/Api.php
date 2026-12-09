@@ -11,7 +11,7 @@ final class ApiError extends RuntimeException
 
 final class Api
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
     public readonly PDO $db;
     public readonly int $now;
     public string $ip = '';
@@ -144,7 +144,7 @@ final class Api
         if ($stage === 'init') {
             $id = $input->generation ?? null;
             if (!is_string($id) || preg_match('/\A[0-9a-f]{16}\z/', $id) !== 1) throw new ApiError('generation_expired', 409);
-            $row = $this->row('SELECT private_key FROM js_transport_keys_v3 WHERE generation=?', $id);
+            $row = $this->row('SELECT private_key FROM js_transport_keys_v4 WHERE generation=?', $id);
             if (!$row) throw new ApiError('generation_expired', 409);
             $client = $input->client ?? null;
             $der = is_string($client) && strlen($client) <= 256 ? base64_decode($client, true) : false;
@@ -169,7 +169,7 @@ final class Api
         $ciphertext = is_string($data) && strlen($data) <= 1024 ? base64_decode($data, true) : false;
         if ($iv === false || strlen($iv) !== 12 || base64_encode($iv) !== $requestIv || $ciphertext === false ||
             strlen($ciphertext) <= 16 || base64_encode($ciphertext) !== $data) throw new ApiError('invalid_envelope', 400);
-        $context = "dino-v3|$stage|request|$id|";
+        $context = "dino-v4|$stage|request|$id|";
         $plain = self::crypt($key, $iv, $ciphertext, $context, true, $id, 1);
         if ($id !== '' && $plain !== false) {
             $plain = self::crypt($key, substr($plain, 0, 12), substr($plain, 12), $context, true, $id, 0);
@@ -179,7 +179,7 @@ final class Api
         if ($stage === 'init') $request->generation = $id;
         $this->wrap = static function (array $body) use ($key, $stage, $id, $requestIv): array {
             $iv = random_bytes(12);
-            $context = "dino-v3|$stage|response|$id|$requestIv";
+            $context = "dino-v4|$stage|response|$id|$requestIv";
             $clear = json_encode($body, JSON_THROW_ON_ERROR);
             if ($id !== '') {
                 $inner = random_bytes(12);
@@ -194,6 +194,31 @@ final class Api
         return [$id, $request];
     }
 
+    public function verifyWork(array $gate, mixed $nonce): bool
+    {
+        if (!is_string($nonce) || preg_match('/\A(?:0|[1-9][0-9]{0,9})\z/', $nonce) !== 1 ||
+            (strlen($nonce) === 10 && strcmp($nonce, '4294967295') > 0)) return false;
+        $command = [getenv('DINO_NODE') ?: 'node', dirname(__DIR__, 2) . '/web/hashwx.cjs',
+            $gate['salt'], $nonce, (string)(10000 << ((int)$gate['difficulty'] - 10))];
+        if (!function_exists('proc_open')) throw new ApiError('unavailable', 503);
+        $process = @proc_open($command, [], $pipes, null, null, ['bypass_shell' => true]);
+        if (!is_resource($process)) throw new ApiError('unavailable', 503);
+        $deadline = microtime(true) + 5;
+        do {
+            $status = proc_get_status($process);
+            if (!$status['running']) break;
+            if (microtime(true) >= $deadline) {
+                proc_terminate($process);
+                proc_close($process);
+                throw new ApiError('unavailable', 503);
+            }
+            usleep(10000);
+        } while (true);
+        proc_close($process);
+        if (!in_array($status['exitcode'], [0, 1], true)) throw new ApiError('unavailable', 503);
+        return $status['exitcode'] === 0;
+    }
+
     public function recordReputation(array $gate, int $amount): void
     {
         $this->statement('INSERT INTO reputation(subject,score,expires) VALUES(?1,max(0,?3),?4+1200),(?2,max(0,?3),?4+1200) ON CONFLICT(subject) DO UPDATE SET score=max(0,min(16,CASE WHEN reputation.expires>?4 THEN reputation.score+?3 ELSE ?3 END)),expires=CASE WHEN ?3>0 THEN excluded.expires ELSE reputation.expires END',
@@ -202,7 +227,7 @@ final class Api
 
     public function gate(string $id, object $request): array
     {
-        $gate = $this->row('SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?', $id, $this->now);
+        $gate = $this->row('SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?', $id, $this->now);
         if (!$gate) throw new ApiError('challenge_unavailable', 409);
         if (!is_string($request->mark ?? null) || !hash_equals($gate['mark'], $request->mark)) {
             $this->recordReputation($gate, 2);
@@ -213,7 +238,7 @@ final class Api
 
     public function handshake(string $id, string $key, object $request, int $weight, int $limit): array
     {
-        if ($this->row('SELECT id FROM challenge_gates WHERE id=? AND expires>?', $id, $this->now)) {
+        if ($this->row('SELECT id FROM hashwx_gates WHERE id=? AND expires>?', $id, $this->now)) {
             throw new ApiError('challenge_unavailable', 409);
         }
         $fingerprint = $request->fingerprint;
@@ -228,11 +253,11 @@ final class Api
         $score = (int)$this->row('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', $source, $device, $this->now)['total'];
         $difficulty = min(14, 10 + intdiv($score, 4) + (int)($weight >= 4));
         $mark = bin2hex(random_bytes(16));
-        $salt = bin2hex(random_bytes(16));
-        $changed = $this->statement('INSERT INTO challenge_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING',
+        $salt = bin2hex(random_bytes(32));
+        $changed = $this->statement('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING',
             $id, $mark, $salt, $difficulty, $source, $device, $id, $this->now)->rowCount();
         if (!$changed) throw new ApiError('challenge_unavailable', 409);
-        return compact('mark', 'salt', 'difficulty');
+        return compact('mark', 'salt') + ['work' => 10000 << ($difficulty - 10)];
     }
 
     public static function serve(string $stage, callable $handler): void
@@ -260,7 +285,7 @@ final class Api
                 $stageLimit = $stage === 'init' ? intdiv($api->ipLimit + 1, 2) : 24;
                 $api->limit($stage . '|' . $api->ip, min($api->ipLimit, $stageLimit));
             }
-            foreach (['challenges', 'tokens', 'limits', 'challenge_gates', 'reputation'] as $table) {
+            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation'] as $table) {
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
             [$id, $clear] = $api->open($stage, $input);

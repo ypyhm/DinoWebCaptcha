@@ -5,12 +5,12 @@ CREATE TABLE IF NOT EXISTS challenges (
   expires INTEGER NOT NULL,
   answer TEXT
 );
-CREATE TABLE IF NOT EXISTS challenge_gates (
+CREATE TABLE IF NOT EXISTS hashwx_gates (
   id TEXT PRIMARY KEY, mark TEXT NOT NULL, salt TEXT NOT NULL,
   difficulty INTEGER NOT NULL CHECK(difficulty BETWEEN 10 AND 14),
   source TEXT NOT NULL, device TEXT NOT NULL, expires INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX IF NOT EXISTS gate_expiry ON challenge_gates(expires);
+CREATE INDEX IF NOT EXISTS hashwx_gate_expiry ON hashwx_gates(expires);
 CREATE TABLE IF NOT EXISTS reputation (
   subject TEXT PRIMARY KEY, score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 16), expires INTEGER NOT NULL
 ) STRICT;
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS js_generations (
   successes INTEGER NOT NULL DEFAULT 0,
   widget TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS js_transport_keys_v3 (
+CREATE TABLE IF NOT EXISTS js_transport_keys_v4 (
   generation TEXT PRIMARY KEY, private_key TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS js_active_generation ON js_generations((1)) WHERE retired IS NULL;
@@ -61,15 +61,15 @@ CREATE VIEW IF NOT EXISTS runtime_policy AS
         ip_limit, outside_limit, fingerprint_limit AS fp_limit, retired_weight, scatter,
         ipnet_enabled AS ipnet, ipnet_per_minute AS ipnet_rate, rotation_request, rotation_applied
  FROM configuration WHERE id=1;
-CREATE VIEW IF NOT EXISTS current_widget_v3 AS
+CREATE VIEW IF NOT EXISTS current_widget_v4 AS
  SELECT g.widget FROM js_generations g CROSS JOIN runtime_policy p
  WHERE g.retired IS NULL AND g.created+p.lifetime-p.lead>CAST(strftime('%s','now') AS INTEGER)
    AND g.successes<p.successes AND p.rotation_request=p.rotation_applied
-   AND EXISTS (SELECT 1 FROM js_transport_keys_v3 k WHERE k.generation=g.id)
+   AND EXISTS (SELECT 1 FROM js_transport_keys_v4 k WHERE k.generation=g.id)
    AND EXISTS (SELECT 1 FROM js_chunks c WHERE c.generation=g.id);
-CREATE VIEW IF NOT EXISTS active_widget_chunks_v3 AS
+CREATE VIEW IF NOT EXISTS active_widget_chunks_v4 AS
  SELECT c.generation,c.id,c.source FROM js_chunks c
- JOIN js_generations g ON g.id=c.generation JOIN js_transport_keys_v3 k ON k.generation=g.id CROSS JOIN runtime_policy
+ JOIN js_generations g ON g.id=c.generation JOIN js_transport_keys_v4 k ON k.generation=g.id CROSS JOIN runtime_policy
  WHERE coalesce(g.retired,g.created+lifetime)>CAST(strftime('%s','now') AS INTEGER);
 CREATE TABLE IF NOT EXISTS backgrounds (id INTEGER PRIMARY KEY, rgb BLOB NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ip_regions (

@@ -9,24 +9,24 @@
 
 所有版本部署前在仓库根目录运行 `npm ci`，动态混淆构建需要 Node.js 24.2+。升级时同步部署后端、共享协议和 `web/`。新数据库会按 `shared/schema.sql` 自动建表。使用旧配置表的实例需执行下方升级步骤。
 
-Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许同源 Widget 和 `blob:`。将 `/widget.js` 和 `/widget-chunks/` 交给动态后端。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。避免 CDN 覆盖加载器的 `Cache-Control: no-store`。冷启动需等混淆完成，代理读取超时可设为 65 秒。
+Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项，并允许同源 `connect-src`。将 `/widget.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。避免 CDN 覆盖加载器的 `Cache-Control: no-store`。冷启动需等混淆完成，代理读取超时可设为 65 秒。
 
 | 环境变量 | 用途 |
 | --- | --- |
 | `DINO_SECRET` | 必填。至少 32 字节，用于业务核销认证和限流标识 |
 | `DINO_DB` | 可选。SQLite 文件路径，默认位于仓库或当前工作目录下的 `var/` |
 | `HOST` / `PORT` | Node.js、Python、Java 和 Go 后端的监听地址和端口 |
-| `DINO_NODE` | 可选。动态构建器使用的 Node.js 可执行文件绝对路径 |
+| `DINO_NODE` | 可选。动态构建器和 HashWX 校验器使用的 Node.js 可执行文件绝对路径 |
 | `DINO_ROOT` | 可选。Java 和 Go 从仓库根目录以外运行时，指定仓库绝对路径 |
 | `DINO_TRUSTED_PROXY` | 可选。唯一可信反代的直连 IP。仅信任它覆盖的 `X-Real-IP` 和 `X-Dino-Country` |
 | `DINO_ADMIN_SECRET` | 管理后台单独使用的密钥，至少 32 字节 |
 | `DINO_IMAGE_API_KEY` / `DINO_IMAGE_MODEL` | 可选。智谱图像生成凭据和模型名 |
 
-## 升级至通信协议 v3
+## 升级至通信协议 v4
 
-同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1/v2 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v3 JS。切换后让已打开的验证页面刷新加载器。
+同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v3 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v4 JS。切换后让已打开的验证页面刷新加载器。
 
-数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v3 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v3 单独生效。全部实例升级后，旧 `js_transport_keys` 表中的 v2 私钥可在完成备份后清理。
+数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v4 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v4 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
 
 ## 数据库结构与升级
 
@@ -35,9 +35,9 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | SQL 表 | 内容 |
 | --- | --- |
 | `configuration` | 单行运行配置。分钟数、限流阈值和开关使用有约束的整数列 |
-| `challenges`、`challenge_gates`、`tokens` | 有效期内的验证会话、握手和工作量参数，以及一次性业务令牌 |
+| `challenges`、`hashwx_gates`、`tokens` | 有效期内的验证会话、握手和工作量参数，以及一次性业务令牌 |
 | `reputation` | 短期来源和设备信誉分 |
-| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v3` | JS 代、分块、跨进程构建锁与代际私钥 |
+| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v4` | JS 代、分块、跨进程构建锁与代际私钥 |
 | `limits`、`ip_regions`、`backgrounds` | 限流计数、地区查询队列和缓存、题图背景 |
 
 首次安装可以直接启动服务，由后端建表。需要预先初始化时，从仓库根目录执行以下命令。使用 SQLite 3.37 或更新版本。
@@ -63,6 +63,14 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 ```
 
 回滚时停止所有进程，恢复备份及与备份匹配的应用版本，再启动服务。升级和回滚都应先在测试数据库验证。
+
+## HashWX 检查
+
+部署时保留 `vendor/hashwx/hashwx.wasm` 和 `web/hashwx*.cjs`。Node.js 后端在进程内校验。PHP、Python、Java 和 Go 用已有 Node.js 环境执行同一个校验器，单次最多等待 5 秒。校验器不可用时返回 503，避免惩罚用户的信誉。浏览器从同源获取 WASM，要求响应类型为 `application/wasm`。首次部署可用以下命令检查映射，随后在业务页面实际验证一题。
+
+```sh
+curl -fsS -D - https://captcha.example.com/hashwx.wasm -o /dev/null
+```
 
 ## 独立自动换代
 
@@ -109,6 +117,11 @@ location ~ ^/api/(init|puzzle|verify|token)$ {
     fastcgi_pass unix:/run/php/php8.2-fpm.sock;
 }
 
+location = /hashwx.wasm {
+    alias /opt/dinocaptcha-oss/vendor/hashwx/hashwx.wasm;
+    default_type application/wasm;
+}
+
 location = /widget.js {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/widget.php;
@@ -124,7 +137,7 @@ location ^~ /widget-chunks/ {
 
 `php/router.php` 只用于本机内置服务器。线上由 Nginx 直接执行独立的端点文件。
 
-PHP-FPM 需要启用 `proc_open`，并设置可执行的 `DINO_NODE`。FPM 的配置可使用绝对路径指向 D 盘或 Linux 上实际安装的位置。
+PHP-FPM 需要启用 `proc_open` 以执行 HashWX 服务端校验和动态构建，并设置可执行的 `DINO_NODE`。FPM 的配置可使用绝对路径指向 D 盘或 Linux 上实际安装的位置。
 
 ## Node.js、Python、Java 或 Go
 
@@ -144,6 +157,10 @@ location ~ ^/api/(init|puzzle|verify|token)$ {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Dino-Country "";
     proxy_set_header Host $host;
+    proxy_pass http://127.0.0.1:8081;
+}
+
+location = /hashwx.wasm {
     proxy_pass http://127.0.0.1:8081;
 }
 
@@ -192,8 +209,8 @@ def redeem(url, token):
     aead = AESGCM(key)
     nonce = os.urandom(12)
     iv = base64.b64encode(nonce).decode()
-    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v3|token|request||")
-    packet = {"v": 3, "iv": iv, "data": base64.b64encode(cipher).decode()}
+    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v4|token|request||")
+    packet = {"v": 4, "iv": iv, "data": base64.b64encode(cipher).decode()}
     req = Request(url.rstrip("/") + "/api/token", data=json.dumps(packet).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + secret,
@@ -204,7 +221,7 @@ def redeem(url, token):
     except HTTPError:
         return False
     plaintext = aead.decrypt(base64.b64decode(envelope["iv"]), base64.b64decode(envelope["data"]),
-                             ("dino-v3|token|response||" + iv).encode())
+                             ("dino-v4|token|response||" + iv).encode())
     return json.loads(plaintext).get("valid") is True
 ```
 

@@ -2,6 +2,15 @@
 declare(strict_types=1);
 
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+if ($path === '/hashwx.wasm' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+    $file = __DIR__ . '/../vendor/hashwx/hashwx.wasm';
+    if (!is_file($file)) { http_response_code(503); return; }
+    header('Content-Type: application/wasm');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: public, max-age=3600');
+    readfile($file);
+    return;
+}
 if ($path === '/widget.js' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
     require __DIR__ . '/public/widget.php';
     return;

@@ -36,7 +36,7 @@ def client_data(init):
 
 
 def aad(stage, direction, key_id, nonce=""):
-    return f"dino-v3|{stage}|{direction}|{key_id}|{nonce}".encode()
+    return f"dino-v4|{stage}|{direction}|{key_id}|{nonce}".encode()
 
 
 def request(url, data=None, authorization=None, extra=None):
@@ -82,7 +82,7 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None):
         sealed = layer(key, ident, 1, context, iv, payload, False)
     else:
         sealed = AESGCM(key).encrypt(iv, payload, context)
-    body = {"v": 3, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
+    body = {"v": 4, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
     if client:
         body.update(generation=ident, client=client)
     auth = "Bearer " + SECRET if stage == "token" else None
@@ -105,6 +105,8 @@ def verify_contract(base, db):
     assert request(base + "/")[0] == 404
     assert request(base + "/config.php")[0] == 404
     assert request(base + "/shared/schema.sql")[0] == 404
+    status, wasm = request(base + "/hashwx.wasm")
+    assert status == 200 and sha256(wasm).hexdigest() == "b1a0dbb3ef444d3c7069e0a5e0a0273ffa4cf8fef62cbbe43761c02f7cd6aff5"
     def widget():
         status, js = request(base + "/widget.js")
         assert status == 200 and 1000 < len(js) and b"widget.src.js" in js, (status, type(js))
@@ -146,7 +148,7 @@ def verify_contract(base, db):
     def init_for(mode, gen=None, expected=200, extra=None):
         ident = gen or generation
         with closing(sqlite3.connect(db)) as storage:
-            pem, = storage.execute("SELECT private_key FROM js_transport_keys_v3 WHERE generation=?", (ident,)).fetchone()
+            pem, = storage.execute("SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", (ident,)).fetchone()
         public = serialization.load_pem_private_key(pem.encode(), password=None).public_key()
         browser = ec.generate_private_key(ec.SECP256R1())
         key = browser.exchange(ec.ECDH(), public)
@@ -157,26 +159,24 @@ def verify_contract(base, db):
         proof = hmac_digest(session[1], ("dino-honey|" + session[0]).encode(), "sha256").hex()
         return {**client_data(init), "phase": "honey", "proof": proof, "website": "", **extra}
 
-    def work(session, gate, valid=True):
-        prefix = f"dino-pow|{session[0]}|{gate['salt']}|"
-        for index in range(0x100000000):
-            nonce = f"{index:08x}"
-            solved = int.from_bytes(sha256((prefix + nonce).encode()).digest()[:2], "big") >> (16 - gate["difficulty"]) == 0
-            if solved == valid:
-                return {"mark": gate["mark"], "nonce": nonce}
-        raise RuntimeError("no nonce found")
+    def work(gate, valid=True):
+        nonce = subprocess.check_output([os.environ.get("DINO_NODE") or "node",
+                                         str(ROOT / "tests/hashwx-fixture.cjs"), gate["salt"],
+                                         str(gate["work"]), str(int(valid))],
+                                        cwd=ROOT, timeout=30, text=True).strip()
+        return {"mark": gate["mark"], "nonce": nonce}
 
     def get_board(init, session):
         gate = exchange(base, "puzzle", hello(init, session), session)
-        payload = work(session, gate)
+        payload = work(gate)
         return exchange(base, "puzzle", payload, session), payload
 
     assert request(base + "/api/init")[0] == 405
-    for version in (1, 2, 3):
+    for version in (1, 2, 3, 4):
         assert request(base + "/api/init", {"v": version, "mode": "click", "generation": generation})[0] == 400
     for removed in ("vt", "vt-opposite"):
         assert init_for(removed, expected=400)["error"] == "invalid_mode"
-    assert request(base + "/api/token", {"v": 3})[0] == 401
+    assert request(base + "/api/token", {"v": 4})[0] == 401
     service = "", sha256(("dino-token-v1|" + SECRET).encode()).digest()
     for mode in MODES:
         with closing(sqlite3.connect(db)) as storage, storage:
@@ -185,7 +185,7 @@ def verify_contract(base, db):
         assert set(init) == {"id", "key", "probes"}
         client = client_data(init)
         session = init["id"], b64decode(init["key"])
-        assert request(base + "/api/puzzle", {"v": 3, "id": session[0], **client})[0] == 400
+        assert request(base + "/api/puzzle", {"v": 4, "id": session[0], **client})[0] == 400
         assert exchange(base, "verify", {"answer": True}, session, 409)["error"] == "challenge_unavailable"
         if mode == "click":
             first, second = init["probes"][:2]
@@ -246,7 +246,7 @@ def verify_contract(base, db):
         def try_redeem():
             iv = secrets.token_bytes(12)
             data = AESGCM(service[1]).encrypt(iv, json.dumps({"token": token}).encode(), aad("token", "request", ""))
-            return request(base + "/api/token", {"v": 3, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
+            return request(base + "/api/token", {"v": 4, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
                            "Bearer " + SECRET)[0]
         assert sorted(job.result() for job in (pool.submit(try_redeem), pool.submit(try_redeem))) == [200, 400]
 
@@ -285,16 +285,16 @@ def verify_contract(base, db):
     session = init["id"], b64decode(init["key"])
     assert exchange(base, "puzzle", hello(init, session, website="unexpected"), session, 400)["error"] == "invalid_handshake"
     gate = exchange(base, "puzzle", hello(init, session), session)
-    assert gate["difficulty"] == 11
+    assert gate["work"] == 20000
     assert exchange(base, "puzzle", hello(init, session), session, 409)["error"] == "challenge_unavailable"
-    assert exchange(base, "puzzle", work(session, gate, False), session, 400)["error"] == "invalid_proof"
+    assert exchange(base, "puzzle", work(gate, False), session, 400)["error"] == "invalid_proof"
     next_init = init_for("click", active)
     next_session = next_init["id"], b64decode(next_init["key"])
     next_gate = exchange(base, "puzzle", hello(next_init, next_session), next_session)
-    assert next_gate["difficulty"] == 13
+    assert next_gate["work"] == 80000
     with closing(sqlite3.connect(db)) as storage:
         assert storage.execute("SELECT score FROM reputation ORDER BY score").fetchall() == [(6,), (6,)]
-    assert exchange(base, "puzzle", work(next_session, next_gate), next_session)["mode"] == "click"
+    assert exchange(base, "puzzle", work(next_gate), next_session)["mode"] == "click"
     assert exchange(base, "verify", {"answer": True}, next_session, 400)["error"] == "invalid_handshake"
     assert "token" in exchange(base, "verify", {"answer": True, "mark": next_gate["mark"]}, next_session)
     with closing(sqlite3.connect(db)) as storage:
@@ -342,7 +342,7 @@ def main():
                 if server.poll() is None:
                     server.terminate()
                 server.wait(timeout=5)
-    print(args.runtime + ": six modes, ordered icon selection, honey handshake, proof of work, reputation, nested encrypted envelope, one-time redemption, generation rotation and regional limiting passed")
+    print(args.runtime + ": six modes, ordered icon selection, honey handshake, HashWX proof of work, reputation, nested encrypted envelope, one-time redemption, generation rotation and regional limiting passed")
 
 
 if __name__ == "__main__":

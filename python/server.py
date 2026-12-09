@@ -60,7 +60,7 @@ def identifier(value):
 
 
 def aad(stage, direction, challenge_id, nonce=""):
-    return f"dino-v3|{stage}|{direction}|{challenge_id}|{nonce}".encode()
+    return f"dino-v4|{stage}|{direction}|{challenge_id}|{nonce}".encode()
 
 
 def message_layer(key, challenge_id, index, context, iv, data, decrypt):
@@ -105,7 +105,7 @@ def protect(db, stage, data, now, auth):
         challenge_id = data.get("generation")
         if not isinstance(challenge_id, str) or not re.fullmatch(r"[0-9a-f]{16}", challenge_id):
             raise ApiError(409, "generation_expired")
-        row = db.execute("SELECT private_key FROM js_transport_keys_v3 WHERE generation=?", (challenge_id,)).fetchone()
+        row = db.execute("SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", (challenge_id,)).fetchone()
         if not row:
             raise ApiError(409, "generation_expired")
         try:
@@ -173,7 +173,7 @@ def record_reputation(db, gate, amount, now):
 
 
 def require_gate(db, data, challenge_id, now):
-    gate = db.execute("SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?", (challenge_id, now)).fetchone()
+    gate = db.execute("SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?", (challenge_id, now)).fetchone()
     if not gate:
         raise ApiError(409, "challenge_unavailable")
     mark = data.get("mark")
@@ -192,8 +192,18 @@ def puzzle(db, data, now, challenge_id, risk):
         return handshake(db, data, row["key"], challenge_id, risk[0], now, settings["fp_limit"])
     gate = require_gate(db, data, challenge_id, now)
     nonce = data.get("nonce")
-    if (not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{8}", nonce)
-            or int(digest(f"dino-pow|{challenge_id}|{gate['salt']}|{nonce}")[:4], 16) >> (16 - gate["difficulty"])):
+    valid = isinstance(nonce, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", nonce) and int(nonce) <= 0xffffffff
+    if valid:
+        try:
+            result = subprocess.run([os.environ.get("DINO_NODE") or "node", str(ROOT / "web/hashwx.cjs"),
+                                     gate["salt"], nonce, str(10000 << (gate["difficulty"] - 10))],
+                                    timeout=5, stdout=subprocess.DEVNULL)
+            if result.returncode not in (0, 1):
+                raise ApiError(503, "unavailable")
+            valid = result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            raise ApiError(503, "unavailable") from None
+    if not valid:
         record_reputation(db, gate, 3, now)
         raise ApiError(400, "invalid_proof")
     background = None if row["mode"] == "click" else db.execute("SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1").fetchone()
@@ -213,7 +223,7 @@ def handshake(db, data, key, challenge_id, address, now, limit):
     weight = 1 + 3 * env["webdriver"] + (not env["storage"] and not env["worker"]) + (not env["canvas"] and not env["webgl"])
     source = digest(SECRET + "|reputation|source|" + address)
     device = digest(SECRET + "|reputation|device|" + fingerprint)
-    if db.execute("SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?", (challenge_id, now)).fetchone():
+    if db.execute("SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?", (challenge_id, now)).fetchone():
         raise ApiError(409, "challenge_unavailable")
     consume_limit(db, "fp|" + fingerprint, now, limit, weight)
     proof = data.get("proof")
@@ -224,12 +234,12 @@ def handshake(db, data, key, challenge_id, address, now, limit):
         raise ApiError(400, "invalid_handshake")
     total, = db.execute("SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?", (source, device, now)).fetchone()
     difficulty = min(14, 10 + total // 4 + (weight >= 4))
-    mark, salt = token_hex(16), token_hex(16)
-    changed = db.execute("INSERT INTO challenge_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
+    mark, salt = token_hex(16), token_hex(32)
+    changed = db.execute("INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
                          (challenge_id, mark, salt, difficulty, source, device, challenge_id, now))
     if not changed.rowcount:
         raise ApiError(409, "challenge_unavailable")
-    return {"mark": mark, "salt": salt, "difficulty": difficulty}
+    return {"mark": mark, "salt": salt, "work": 10000 << (difficulty - 10)}
 
 
 def verify(db, data, now, challenge_id):
@@ -301,16 +311,21 @@ def client_risk(db, environ, now, lookup):
 def process(environ):
     path = environ["PATH_INFO"]
     method = environ["REQUEST_METHOD"]
+    if path == "/hashwx.wasm" and method == "GET":
+        try:
+            return (ROOT / "vendor/hashwx/hashwx.wasm").read_bytes(), 200, "application/wasm", ()
+        except OSError:
+            raise ApiError(503, "unavailable") from None
     part = re.fullmatch(r"/widget-chunks/([a-f0-9]{16})/(b[a-f0-9]{12})\.js", path)
     if part and method == "GET":
         with closing(connection()) as db:
-            chunk = db.execute("SELECT source FROM active_widget_chunks_v3 WHERE generation=? AND id=?", part.groups()).fetchone()
+            chunk = db.execute("SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?", part.groups()).fetchone()
         if not chunk:
             raise ApiError(404, "not_found")
         return chunk["source"].encode(), 200, "text/javascript; charset=utf-8", ()
     if path == "/widget.js" and method == "GET":
         with closing(connection()) as db:
-            ready = db.execute("SELECT widget FROM current_widget_v3").fetchone()
+            ready = db.execute("SELECT widget FROM current_widget_v4").fetchone()
         if ready:
             return ready["widget"].encode(), 200, "text/javascript; charset=utf-8", ()
         try:
@@ -341,7 +356,7 @@ def process(environ):
             consume_limit(db, "ip|" + risk[0], now, risk[1])
             stage_limit = (risk[1] + 1) // 2 if path == "/api/init" else 24
             consume_limit(db, path[5:] + "|" + risk[0], now, min(risk[1], stage_limit))
-        for table in ("challenges", "tokens", "limits", "challenge_gates", "reputation"):
+        for table in ("challenges", "tokens", "limits", "hashwx_gates", "reputation"):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
         challenge_id, clear, wrap = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:

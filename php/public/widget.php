@@ -11,7 +11,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 }
 try {
     $api = new Api();
-    $ready = $api->row('SELECT widget FROM current_widget_v3');
+    $ready = $api->row('SELECT widget FROM current_widget_v4');
     if ($ready) {
         header('Content-Type: text/javascript; charset=utf-8');
         echo $ready['widget'];

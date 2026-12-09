@@ -13,7 +13,6 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -163,7 +162,7 @@ type envelope struct {
 }
 
 func aad(stage, direction, id, nonce string) []byte {
-	return []byte("dino-v3|" + stage + "|" + direction + "|" + id + "|" + nonce)
+	return []byte("dino-v4|" + stage + "|" + direction + "|" + id + "|" + nonce)
 }
 
 func messageLayer(key []byte, id string, index int, context, iv, data []byte, decrypt bool) ([]byte, error) {
@@ -271,7 +270,7 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
 		var private string
-		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v3 WHERE generation=?", id).Scan(&private)
+		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", id).Scan(&private)
 		if errors.Is(err, sql.ErrNoRows) {
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
@@ -439,7 +438,7 @@ type challengeGate struct {
 	difficulty                 int
 }
 
-var proofNonce = regexp.MustCompile(`^[0-9a-f]{8}$`)
+var proofNonce = regexp.MustCompile(`^(0|[1-9][0-9]{0,9})$`)
 var honeyMark = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func recordReputation(ctx context.Context, executor interface {
@@ -452,7 +451,7 @@ func recordReputation(ctx context.Context, executor interface {
 
 func (s *server) readGate(ctx context.Context, id string, now int64) (challengeGate, error) {
 	var gate challengeGate
-	err := s.db.QueryRowContext(ctx, "SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?", id, now).
+	err := s.db.QueryRowContext(ctx, "SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?", id, now).
 		Scan(&gate.mark, &gate.salt, &gate.difficulty, &gate.source, &gate.device)
 	return gate, err
 }
@@ -498,8 +497,11 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 		return nil, err
 	}
 	nonce := data.text("nonce")
-	proof := sha("dino-pow|" + id + "|" + gate.salt + "|" + nonce)
-	if !proofNonce.MatchString(nonce) || binary.BigEndian.Uint16(proof[:2])>>(16-gate.difficulty) != 0 {
+	passed, err := s.verifyWork(ctx, gate, nonce)
+	if err != nil {
+		return nil, err
+	}
+	if !passed {
 		if err := recordReputation(ctx, s.db, gate, 3, now); err != nil {
 			return nil, err
 		}
@@ -529,6 +531,27 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 	}
 	challenge.data["mode"] = mode
 	return challenge.data, err
+}
+
+func (s *server) verifyWork(ctx context.Context, gate challengeGate, nonce string) (bool, error) {
+	if !proofNonce.MatchString(nonce) {
+		return false, nil
+	}
+	if _, err := strconv.ParseUint(nonce, 10, 32); err != nil {
+		return false, nil
+	}
+	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := exec.CommandContext(deadline, env("DINO_NODE", "node"), filepath.Join(s.root, "web/hashwx.cjs"),
+		gate.salt, nonce, strconv.Itoa(10000<<(gate.difficulty-10))).Run()
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fail(503, "unavailable")
 }
 
 func (s *server) handshake(ctx context.Context, data payload, key []byte, id string, now int64, address string, fpLimit int64) (map[string]any, error) {
@@ -583,8 +606,8 @@ func (s *server) handshake(ctx context.Context, data payload, key []byte, id str
 	}
 	gate.difficulty = min(14, difficulty)
 	gate.mark = hex.EncodeToString(randomBytes(16))
-	gate.salt = hex.EncodeToString(randomBytes(16))
-	result, err := s.db.ExecContext(ctx, "INSERT INTO challenge_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
+	gate.salt = hex.EncodeToString(randomBytes(32))
+	result, err := s.db.ExecContext(ctx, "INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
 		id, gate.mark, gate.salt, gate.difficulty, gate.source, gate.device, id, now)
 	if err != nil {
 		return nil, err
@@ -596,7 +619,7 @@ func (s *server) handshake(ctx context.Context, data payload, key []byte, id str
 	if count == 0 {
 		return nil, fail(409, "challenge_unavailable")
 	}
-	return map[string]any{"mark": gate.mark, "salt": gate.salt, "difficulty": gate.difficulty}, nil
+	return map[string]any{"mark": gate.mark, "salt": gate.salt, "work": 10000 << (gate.difficulty - 10)}, nil
 }
 
 func (s *server) verify(ctx context.Context, data payload, id string, now int64) (map[string]any, error) {
@@ -692,7 +715,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 			return nil, err
 		}
 	}
-	for _, table := range []string{"challenges", "tokens", "limits", "challenge_gates", "reputation"} {
+	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation"} {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires<=?", now); err != nil {
 			return nil, err
 		}
@@ -717,9 +740,19 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Path == "/hashwx.wasm" && r.Method == http.MethodGet {
+		if wasm, err := os.ReadFile(filepath.Join(s.root, "vendor/hashwx/hashwx.wasm")); err == nil {
+			w.Header().Set("Content-Type", "application/wasm")
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			_, _ = w.Write(wasm)
+		} else {
+			writeJSON(w, 503, map[string]any{"error": "unavailable"})
+		}
+		return
+	}
 	if part := chunkPath.FindStringSubmatch(r.URL.Path); part != nil && r.Method == http.MethodGet {
 		var source string
-		err := s.db.QueryRowContext(r.Context(), "SELECT source FROM active_widget_chunks_v3 WHERE generation=? AND id=?", part[1], part[2]).Scan(&source)
+		err := s.db.QueryRowContext(r.Context(), "SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?", part[1], part[2]).Scan(&source)
 		if errors.Is(err, sql.ErrNoRows) {
 			writeJSON(w, 404, map[string]any{"error": "not_found"})
 			return
@@ -736,7 +769,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		var js []byte
-		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v3").Scan(&js)
+		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v4").Scan(&js)
 		if errors.Is(err, sql.ErrNoRows) {
 			js, err = exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/generations.cjs"), s.database).Output()
 		}

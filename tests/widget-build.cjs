@@ -59,7 +59,7 @@ for (const _ of blocks) {
 assert.equal(id, blocks[0].id);
 assert.ok(shell);
 const assembled = shell[0] + '{' + groups.join(',\n') + '}' + shell[1];
-assert.doesNotMatch(assembled, /DINO_MESSAGE_LAYERS|DINO_TRANSPORT_PUBLIC_KEY|BEGIN PRIVATE KEY/);
+assert.doesNotMatch(assembled, /DINO_MESSAGE_LAYERS|DINO_TRANSPORT_PUBLIC_KEY|DINO_HASHWX_CORE|BEGIN PRIVATE KEY/);
 assert.doesNotThrow(() => new Script(assembled));
 assert.ok(size <= targetBytes);
 console.log(`Verified loader and ${blocks.length} encrypted JS files (${size} bytes total).`);

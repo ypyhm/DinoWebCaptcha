@@ -170,7 +170,7 @@ public final class Server {
     }
 
     private static String aad(String stage, String direction, String id, String nonce) {
-        return String.join("|", "dino-v3", stage, direction, id, nonce);
+        return String.join("|", "dino-v4", stage, direction, id, nonce);
     }
 
     private static JsonElement parse(byte[] body) throws IOException {
@@ -197,7 +197,7 @@ public final class Server {
         if (stage.equals("init")) {
             id = text(data, "generation");
             if (!GEN.matcher(id).matches()) throw new ApiError(409, "generation_expired");
-            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v3 WHERE generation=?", id);
+            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v4 WHERE generation=?", id);
                  var row = query.executeQuery()) {
                 if (!row.next()) throw new ApiError(409, "generation_expired");
                 key = bootstrapKey(row.getString(1), text(data, "client"));
@@ -288,7 +288,7 @@ public final class Server {
     }
 
     private static ChallengeGate readGate(Connection db, String id, long now) throws SQLException {
-        try (var query = prepare(db, "SELECT mark,salt,difficulty,source,device FROM challenge_gates WHERE id=? AND expires>?", id, now);
+        try (var query = prepare(db, "SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?", id, now);
              var row = query.executeQuery()) {
             return row.next() ? new ChallengeGate(row.getString(1), row.getString(2), row.getInt(3), row.getString(4), row.getString(5)) : null;
         }
@@ -321,9 +321,7 @@ public final class Server {
         if (text(envelope.data, "phase").equals("honey")) return handshake(db, envelope, now, risk.ip, fpLimit);
         var gate = requireGate(db, envelope, now);
         String nonce = text(envelope.data, "nonce");
-        byte[] proof = hash("dino-pow|" + envelope.id + "|" + gate.salt + "|" + nonce);
-        int prefix = (Byte.toUnsignedInt(proof[0]) << 8) | Byte.toUnsignedInt(proof[1]);
-        if (!nonce.matches("[0-9a-f]{8}") || prefix >>> (16 - gate.difficulty) != 0) {
+        if (!verifyWork(gate, nonce)) {
             recordReputation(db, gate.source, gate.device, 3, now);
             throw new ApiError(400, "invalid_proof");
         }
@@ -340,6 +338,28 @@ public final class Server {
         var result = new HashMap<>(board.data());
         result.put("mode", mode);
         return result;
+    }
+
+    private boolean verifyWork(ChallengeGate gate, String nonce) throws ApiError, InterruptedException {
+        if (!nonce.matches("0|[1-9][0-9]{0,9}") || Long.parseLong(nonce) > 0xffffffffL) return false;
+        Process verifier;
+        try {
+            verifier = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/hashwx.cjs").toString(),
+                    gate.salt, nonce, Integer.toString(10000 << (gate.difficulty - 10)))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        } catch (IOException error) {
+            throw new ApiError(503, "unavailable");
+        }
+        try {
+            if (!verifier.waitFor(5, TimeUnit.SECONDS)) throw new ApiError(503, "unavailable");
+            return switch (verifier.exitValue()) {
+                case 0 -> true;
+                case 1 -> false;
+                default -> throw new ApiError(503, "unavailable");
+            };
+        } finally {
+            if (verifier.isAlive()) verifier.destroyForcibly();
+        }
     }
 
     private Map<String, ?> handshake(Connection db, Envelope envelope, long now, String ip, int fpLimit) throws Exception {
@@ -377,12 +397,12 @@ public final class Server {
             total = row.next() ? row.getInt(1) : 0;
         }
         int difficulty = Math.min(14, 10 + total / 4 + (weight >= 4 ? 1 : 0));
-        String mark = HEX.formatHex(random(16)), salt = HEX.formatHex(random(16));
-        if (exec(db, "INSERT INTO challenge_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
+        String mark = HEX.formatHex(random(16)), salt = HEX.formatHex(random(32));
+        if (exec(db, "INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
                 envelope.id, mark, salt, difficulty, source, device, envelope.id, now) != 1) {
             throw new ApiError(409, "challenge_unavailable");
         }
-        return Map.of("mark", mark, "salt", salt, "difficulty", difficulty);
+        return Map.of("mark", mark, "salt", salt, "work", 10000 << (difficulty - 10));
     }
 
     private Map<String, ?> verify(Connection db, Envelope envelope, long now) throws Exception {
@@ -491,7 +511,7 @@ public final class Server {
                 int stageLimit = stage.equals("init") ? (risk.maximum + 1) / 2 : 24;
                 limit(db, stage + "|" + risk.ip, now, Math.min(risk.maximum, stageLimit), 1);
             }
-            for (String table : List.of("challenges", "tokens", "limits", "challenge_gates", "reputation")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
+            for (String table : List.of("challenges", "tokens", "limits", "hashwx_gates", "reputation")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
             var request = protect(db, stage, body, now, exchange.getRequestHeaders().getFirst("Authorization"));
             try {
                 Map<String, ?> result = switch (stage) {
@@ -509,7 +529,7 @@ public final class Server {
     }
 
     private byte[] widget() throws Exception {
-        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v3"); var row = query.executeQuery()) {
+        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v4"); var row = query.executeQuery()) {
             if (row.next()) return utf8(row.getString(1));
         }
         var process = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/generations.cjs").toString(), database.toString())
@@ -539,10 +559,14 @@ public final class Server {
                     send(exchange, 200, "text/javascript", widget());
                     return;
                 }
+                if (path.equals("/hashwx.wasm") && exchange.getRequestMethod().equals("GET")) {
+                    send(exchange, 200, "application/wasm", Files.readAllBytes(root.resolve("vendor/hashwx/hashwx.wasm")));
+                    return;
+                }
                 var chunk = CHUNK.matcher(path);
                 if (chunk.matches() && exchange.getRequestMethod().equals("GET")) {
                     try (var db = connect();
-                         var query = prepare(db, "SELECT source FROM active_widget_chunks_v3 WHERE generation=? AND id=?", chunk.group(1), chunk.group(2));
+                         var query = prepare(db, "SELECT source FROM active_widget_chunks_v4 WHERE generation=? AND id=?", chunk.group(1), chunk.group(2));
                          var row = query.executeQuery()) {
                         if (!row.next()) throw new ApiError(404, "not_found");
                         send(exchange, 200, "text/javascript", utf8(row.getString(1)));
