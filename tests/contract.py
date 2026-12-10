@@ -220,7 +220,7 @@ def verify_contract(base, db):
             mode, stored = storage.execute("SELECT mode,answer FROM challenges WHERE id=?", (session[0],)).fetchone()
         expected = json.loads(stored)
         answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
-                  if mode in ("text", "icon") else expected)
+                  if mode == "icon" else expected)
         time.sleep(.20)
         return exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session)
 
@@ -283,8 +283,15 @@ def verify_contract(base, db):
             names = json.loads((ROOT / "shared/icon-names.json").read_text("utf-8"))
             assert len(board["prompt"]) == len(set(board["prompt"])) == 3
             assert set(board["prompt"]) <= set(names.values())
+        if mode == "text":
+            assert len(board["prompt"]) == len(expected) and len(expected) in (3, 4)
+            assert len(set(board["prompt"])) == len(expected)
+            assert all(30 <= point["x"] < 270 and 30 <= point["y"] < 120 for point in expected)
+            assert all((a["x"]-b["x"])**2 + (a["y"]-b["y"])**2 >= 51**2 for i,a in enumerate(expected) for b in expected[i+1:])
         answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
-                  if mode in ("text", "icon") else expected)
+                  if mode == "icon" else expected)
+        if mode == "text":
+            answer = [{"x": point["x"]+3, "y": point["y"]-3} for point in expected]
         time.sleep(0.20)
         verified = exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session)
         assert set(verified) == {"token"}

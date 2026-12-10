@@ -132,14 +132,23 @@ final class Boards {
             double actual = answer.getAsDouble(), expected = Double.parseDouble(stored);
             return Double.isFinite(actual) && Math.abs(actual - expected) <= 2.5;
         }
-        var expected = Server.JSON.fromJson(stored, int[].class);
-        if (answer == null || !answer.isJsonArray() || answer.getAsJsonArray().size() != expected.length) return false;
-        for (int i = 0; i < expected.length; i++) {
+        var expected = Server.JSON.fromJson(stored, JsonArray.class);
+        if (answer == null || !answer.isJsonArray() || answer.getAsJsonArray().size() != expected.size()) return false;
+        for (int i = 0; i < expected.size(); i++) {
             var item = answer.getAsJsonArray().get(i);
             if (!item.isJsonObject()) return false;
             Long x = integer(item.getAsJsonObject().get("x")), y = integer(item.getAsJsonObject().get("y"));
-            if (x == null || y == null || x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT ||
-                    y / 75 * 4 + x / 75 != expected[i]) return false;
+            if (x == null || y == null || x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return false;
+            var target = expected.get(i);
+            if (mode.equals("text") && target.isJsonObject()) {
+                Long tx = integer(target.getAsJsonObject().get("x")), ty = integer(target.getAsJsonObject().get("y"));
+                if (tx == null || ty == null) return false;
+                long dx = x - tx, dy = y - ty;
+                if (dx * dx + dy * dy > 25 * 25) return false;
+            } else {
+                Long cell = integer(target);
+                if (cell == null || y / 75 * 4 + x / 75 != cell) return false;
+            }
         }
         return true;
     }

@@ -116,8 +116,11 @@ final class Boards
         foreach ($answer as $index => $point) {
             $x = $point->x ?? null;
             $y = $point->y ?? null;
-            if (!is_int($x) || !is_int($y) || $x < 0 || $x >= self::WIDTH || $y < 0 || $y >= self::HEIGHT ||
-                intdiv($y, 75) * 4 + intdiv($x, 75) !== $expected[$index]) return false;
+            if (!is_int($x) || !is_int($y) || $x < 0 || $x >= self::WIDTH || $y < 0 || $y >= self::HEIGHT) return false;
+            $target = $expected[$index];
+            if ($mode === 'text' && is_array($target)) {
+                if (($x - $target['x']) ** 2 + ($y - $target['y']) ** 2 > 25 ** 2) return false;
+            } elseif (intdiv($y, 75) * 4 + intdiv($x, 75) !== $target) return false;
         }
         return true;
     }

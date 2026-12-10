@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
-import { renderTextTiles, textCharacters } from './text-glyphs.mjs';
+import { placeTextGlyphs, renderTextGlyphs, textCharacters } from './text-glyphs.mjs';
 
 const masks = JSON.parse(readFileSync(new URL('../shared/slider-masks.json', import.meta.url)));
 const iconNames = JSON.parse(readFileSync(new URL('../shared/icon-names.json', import.meta.url)));
@@ -105,14 +105,20 @@ export function makeBoard(mode, rgb, scatter = 0) {
         });
         return [{image, curve}, bend];
     }
-    const icon = mode === 'icon';
-    const available = icon ? Object.keys(iconNames) : textCharacters.slice();
+    if (mode === 'text') {
+        const count = randomInt(6, Math.min(9, textCharacters.length) + 1);
+        const available = textCharacters.slice();
+        const letters = Array.from({length: count}, () => available.splice(randomInt(available.length), 1)[0]);
+        const order = letters.map((_, index) => index);
+        const targets = Array.from({length: randomInt(3, 5)}, () => order.splice(randomInt(order.length), 1)[0]);
+        const positions = placeTextGlyphs(count);
+        const image = png(W, H, renderTextGlyphs(letters, positions, texture));
+        return [{image, prompt: targets.map(index => letters[index])}, targets.map(index => positions[index])];
+    }
+    const available = Object.keys(iconNames);
     const letters = Array.from({length: 8}, () => available.splice(randomInt(available.length), 1)[0]);
     const order = Array.from({length: 8}, (_, index) => index);
     const targets = Array.from({length: 3}, () => order.splice(randomInt(order.length), 1)[0]);
-    if (!icon) {
-        return [{image: png(W, H, renderTextTiles(letters, texture)), prompt: targets.map(index => letters[index])}, targets];
-    }
     const variants = letters.map(() => {
         const angle = randomInt(-25, 26) * Math.PI / 180;
         return {cos: Math.cos(angle), sin: Math.sin(angle), dx: randomInt(-6, 7), dy: randomInt(-6, 7),
@@ -135,8 +141,10 @@ export function matches(mode, expected, answer) {
     if (!Array.isArray(answer) || answer.length !== expected.length) return false;
     return answer.every((point, i) => {
         const {x, y} = point ?? {};
-        return Number.isInteger(x) && Number.isInteger(y) &&
-            x >= 0 && x < W && y >= 0 && y < H &&
-            Math.floor(y / 75) * 4 + Math.floor(x / 75) === expected[i];
+        if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= W || y < 0 || y >= H) return false;
+        const target = expected[i];
+        return mode === 'text' && target && typeof target === 'object' ?
+            (x - target.x) ** 2 + (y - target.y) ** 2 <= 25 ** 2 :
+            Math.floor(y / 75) * 4 + Math.floor(x / 75) === target;
     });
 }

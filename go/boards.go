@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"math"
 	"math/rand/v2"
-	"slices"
 )
 
 const width, height = 300, 150
@@ -170,12 +169,11 @@ func matches(mode, stored string, answer json.RawMessage) bool {
 			json.Unmarshal([]byte(stored), &expected) == nil && *supplied >= expected-2.5 && *supplied <= expected+2.5
 	case "text", "icon":
 		var points []struct{ X, Y *int }
-		var expected []int
+		var expected []json.RawMessage
 		if json.Unmarshal(answer, &points) != nil || json.Unmarshal([]byte(stored), &expected) != nil ||
-			len(points) != 3 || len(expected) != 3 {
+			len(points) != len(expected) || (len(points) != 3 && (mode != "text" || len(points) != 4)) {
 			return false
 		}
-		actual := make([]int, len(points))
 		for i, point := range points {
 			if point.X == nil || point.Y == nil {
 				return false
@@ -184,9 +182,23 @@ func matches(mode, stored string, answer json.RawMessage) bool {
 			if x < 0 || x >= width || y < 0 || y >= height {
 				return false
 			}
-			actual[i] = y/75*4 + x/75
+			if mode == "text" && len(expected[i]) > 0 && expected[i][0] == '{' {
+				var target struct{ X, Y *int }
+				if json.Unmarshal(expected[i], &target) != nil || target.X == nil || target.Y == nil {
+					return false
+				}
+				dx, dy := x-*target.X, y-*target.Y
+				if dx*dx+dy*dy > 25*25 {
+					return false
+				}
+			} else {
+				var cell *int
+				if json.Unmarshal(expected[i], &cell) != nil || cell == nil || y/75*4+x/75 != *cell {
+					return false
+				}
+			}
 		}
-		return slices.Equal(actual, expected)
+		return true
 	default:
 		return false
 	}

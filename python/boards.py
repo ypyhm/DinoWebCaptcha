@@ -119,6 +119,9 @@ def matches(mode, expected, answer):
         x, y = point.get("x"), point.get("y")
         if type(x) is not int or type(y) is not int or not (0 <= x < WIDTH and 0 <= y < HEIGHT):
             return False
-        if y // 75 * 4 + x // 75 != target:
+        if mode == "text" and isinstance(target, dict):
+            if (x - target["x"]) ** 2 + (y - target["y"]) ** 2 > 25 ** 2:
+                return False
+        elif y // 75 * 4 + x // 75 != target:
             return False
     return True
