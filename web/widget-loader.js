@@ -30,20 +30,28 @@
         if (!window.isSecureContext || !crypto.subtle) throw new Error('请通过 HTTPS 加载验证');
         const {blocks, key} = manifest;
         const ids = new Set(blocks.map(block => block.id));
-        if (blocks.length < 5 || blocks.length > 8 || ids.size !== blocks.length ||
+        if (blocks.length < 3 || blocks.length > 5 || ids.size !== blocks.length ||
             !/^[a-f0-9]{32}$/.test(key) || !/^[a-f0-9]{16}$/.test(manifest.generation)) fail();
         const bytes = Uint8Array.from(key.match(/../g), byte => parseInt(byte, 16));
         const aes = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', bytes), 'AES-GCM', false, ['decrypt']);
         const base = new URL('.', script);
         const url = new URL('widget-chunks/' + manifest.generation + '/bundle', base);
         const signal = AbortSignal.timeout(100000);
-        const challenge = await fetch(url, {redirect: 'error', signal});
+        const compatible = !await canUseHashwx(base, signal);
+        const challenge = await fetch(url, {redirect: 'error', signal, headers: compatible ? {'X-Dino-Pow': 'sha256'} : {}});
+        manifest.sha256Pow = compatible;
+        if (compatible && challenge.status === 403 && (await challenge.clone().json()).error === 'browser_update_required') {
+            throw new Error('请更新浏览器');
+        }
         if (challenge.status !== 428) fail();
         const gate = await challenge.json();
         const nonce = await solveHashwx(base, gate, signal);
         const response = await fetch(url, {redirect: 'error', signal, headers: {
             'X-Dino-Salt': gate.salt, 'X-Dino-Nonce': nonce,
         }});
+        if (compatible && response.status === 403 && (await response.clone().json()).error === 'browser_update_required') {
+            throw new Error('请更新浏览器');
+        }
         if (!response.ok) fail();
         const {chunks} = await response.json();
         if (!chunks || Object.keys(chunks).length !== blocks.length) fail();
@@ -98,7 +106,7 @@
         }
         if (id !== first || !shell) fail();
 
-        const runtime = {parts: {}, script, generation: manifest.generation};
+        const runtime = {parts: {}, script, generation: manifest.generation, sha256Pow: manifest.sha256Pow};
         window.__DINO_OSS_RUNTIME__ = runtime;
         try {
             await execute(shell[0] + '{' + groups.join(',\n') + '}' + shell[1]);
@@ -110,7 +118,7 @@
     }
 
     const ready = assemble().then(boot => ({boot}), error => ({
-        error: error.message === '请通过 HTTPS 加载验证' ? error.message : '验证资源加载失败，请刷新页面',
+        error: ['请通过 HTTPS 加载验证', '请更新浏览器'].includes(error.message) ? error.message : '验证资源加载失败，请刷新页面',
     }));
     const mounts = new WeakMap();
     window.DinoCaptcha = {

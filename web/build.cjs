@@ -8,24 +8,63 @@ const {renameBindings, bindingPattern} = require('./rename_captcha');
 const notice = '/*! DinoWebCaptcha | Copyright (c) 2026 DinoCaptcha contributors | Noncommercial license | See LICENSE and widget.src.js */';
 const {targetBytes} = require('./size-profile.json');
 
-function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'original') {
+function renderMessageCodec(generation) {
+    const first = parseInt(generation.slice(0, 2), 16) & 7;
+    const second = parseInt(generation.slice(2, 4), 16) % 7;
+    const profiles = [first, second + Number(second >= first)];
+    const noise = source => {
+        const count = randomInt(2, 5);
+        const args = Array.from({length: count}, () => {
+            const value = randomInt(256);
+            return randomInt(2) ? String(value) : 'n=>n^' + value;
+        });
+        const params = Array.from({length: count}, (_, index) => 'd' + index + randomBytes(3).toString('hex'));
+        const slot = randomInt(args.length + 1);
+        const result = 'v' + randomBytes(4).toString('hex');
+        args.splice(slot, 0, source);
+        params.splice(slot, 0, result);
+        return '((' + params.join(',') + ')=>' + result + ')(' + args.join(',') + ')';
+    };
+    const layer = (index, inverse, value, iv) => {
+        const profile = profiles[index];
+        const config = parseInt(generation.slice(4 + 2 * index, 6 + 2 * index), 16) % 6;
+        const configHash = JSON.stringify(['SHA-256', 'SHA-384', 'SHA-512'][config % 3]);
+        const suffix = JSON.stringify('|' + index + '|' + profile + '|' + config);
+        const root = 'await deriveMessageKey(secret,' + configHash + ',encode(' + JSON.stringify('suite|' + profile + '|') + '+aad))';
+        const derivedRoot = config < 3 ? root : 'await deriveMessageKey(' + root + ',' + configHash + ',encode("expand|"+aad))';
+        const hash = JSON.stringify(profile & 2 ? 'SHA-512' : 'SHA-256');
+        const kdf = noise('async()=>await deriveMessageKey(' + derivedRoot + ',' + hash + ',encode(aad))');
+        const input = inverse && (profile & 4) ? 'messageParity(' + value + ',true)' : value;
+        const crypt = 'await cryptMessageLayer(' + JSON.stringify(inverse ? 'decrypt' : 'encrypt') + ',' + input + ',' +
+            iv + ',encode(aad),' + kdf + ',' + (profile & 1 ? 32 : 16) + ')';
+        const output = !inverse && (profile & 4) ? 'messageParity(' + crypt + ',false)' : crypt;
+        return 'await (async aad=>' + noise(output) + ')(context+' + suffix + ')';
+    };
+    const functions = {
+        seal: 'async(secret,context,iv,innerIv,bytes)=>' +
+            layer(1, false, 'packMessageLayer(innerIv,' + layer(0, false, 'bytes', 'innerIv') + ')', 'iv'),
+        open: 'async(secret,context,iv,bytes)=>await (async packed=>' +
+            layer(0, true, 'packed.subarray(12)', 'packed.subarray(0,12)') + ')(' + layer(1, true, 'bytes', 'iv') + ')',
+        sealItem: 'async(secret,context,iv,bytes)=>' + layer(0, false, 'bytes', 'iv'),
+    };
+    const entries = Object.entries(functions).map(([name, source]) =>
+        name + ':checkMessageFunction(' + source + ',' + JSON.stringify(createHash('sha256').update(source).digest('hex')) + ')');
+    return '{' + entries.join(',') + '}';
+}
+
+function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'original', options = {}) {
     const {publicKey, privateKey} = generateKeyPairSync('ec', {
         namedCurve: 'prime256v1', publicKeyEncoding: {format: 'der', type: 'spki'},
         privateKeyEncoding: {format: 'pem', type: 'pkcs8'},
     });
-    const first = parseInt(generation.slice(0, 2), 16) & 7;
-    const other = parseInt(generation.slice(2, 4), 16) % 7;
-    const profiles = [first, other + Number(other >= first)];
     const core = readFileSync(path.join(__dirname, 'hashwx-core.cjs'), 'utf8').split("if (typeof module")[0];
     const solver = readFileSync(path.join(__dirname, 'hashwx-solver.js'), 'utf8');
     const raw = readFileSync(path.join(__dirname, 'widget.src.js'), 'utf8')
         .replace('/* DINO_HASHWX_CORE */', () => core)
         .replace('/* DINO_HASHWX_SOLVER */', () => solver)
+        .replace('DINO_ENVIRONMENT_PROBES', JSON.stringify(require('../shared/protocol.json').environment_probes))
         .replace('DINO_TRANSPORT_PUBLIC_KEY', JSON.stringify(publicKey.toString('base64')))
-        .replace('DINO_MESSAGE_LAYERS', JSON.stringify(profiles.map((id, index) => [
-            id, id & 2 ? 'SHA-512' : 'SHA-256', id & 1 ? 32 : 16, Boolean(id & 4),
-            parseInt(generation.slice(4 + 2 * index, 6 + 2 * index), 16) % 6,
-        ])));
+        .replace('/* generation message codec */ null', 'DINO_MESSAGE_CODEC');
     const names = new Map();
     const used = new Set();
     const source = raw.replace(/__MN_\w+__/g, name => {
@@ -38,13 +77,15 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
         }
         return names.get(name);
     });
-    const count = randomInt(5, 9);
+    const count = options.chunk_count || randomInt(3, 6);
     const keys = {};
     while (Object.keys(keys).length < count) keys['b' + randomBytes(6).toString('hex')] = randomBytes(16).toString('hex');
     const seed = randomBytes(16);
     const key = createHash('sha256').update(seed).digest();
     const chunks = Object.create(null);
-    const blocks = Object.entries(split({sources: {widget: source}, keys, light: profile === 'light'})).map(([id, {code}]) => {
+    const blocks = Object.entries(split({sources: {widget: source}, keys, light: profile === 'light',
+        messageCodec: renderMessageCodec(generation),
+        selfDefending: options.self_defending !== 0, stringCalls: options.string_calls !== 0})).map(([id, {code}]) => {
         const iv = randomBytes(12);
         const cipher = createCipheriv('aes-256-gcm', key, iv);
         const data = Buffer.concat([iv, cipher.update(code), cipher.final(), cipher.getAuthTag()]);

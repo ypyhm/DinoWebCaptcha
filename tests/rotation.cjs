@@ -58,7 +58,7 @@ test('background worker rotates without a widget request', {timeout: 90000}, asy
         assert.notEqual(active.get()?.id, first.id);
         assert.equal(active.get().successes, 0);
         assert.ok(db.prepare('SELECT retired FROM js_generations WHERE id=?').get(first.id).retired > now());
-        assert.ok(db.prepare('SELECT count(*) n FROM protected_widget_chunks_v6 WHERE generation=?').get(first.id).n > 0);
+        assert.ok(db.prepare('SELECT count(*) n FROM protected_widget_chunks_v7 WHERE generation=?').get(first.id).n > 0);
     } finally {
         if (worker && worker.exitCode === null) {
             const stopped = once(worker, 'exit');

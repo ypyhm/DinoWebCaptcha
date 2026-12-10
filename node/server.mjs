@@ -33,7 +33,7 @@ function bytes(value) {
     if (typeof value !== 'string' || value.length > 4096 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
     return Buffer.from(value, 'base64');
 }
-const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v6|${stage}|${direction}|${id}|${nonce}`);
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v7|${stage}|${direction}|${id}|${nonce}`);
 function parity(data, inverse) {
     const output = Buffer.alloc(data.length);
     const half = Math.ceil(data.length / 2);
@@ -100,7 +100,7 @@ function protectedRequest(stage, input, now, request) {
     if (stage === 'init') {
         const id = input.generation;
         if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) throw fail(409, 'generation_expired');
-        const row = query('SELECT private_key FROM js_transport_keys_v6 WHERE generation=?', id);
+        const row = query('SELECT private_key FROM js_transport_keys_v7 WHERE generation=?', id);
         if (!row) throw fail(409, 'generation_expired');
         let key;
         try {
@@ -111,7 +111,7 @@ function protectedRequest(stage, input, now, request) {
             throw fail(400, 'invalid_envelope');
         }
         const data = {...open(stage, id, key, input), generation: id};
-        return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
+        return {id, key, data, wrap: result => seal(stage, id, key, input.iv, result)};
     }
     const id = stage === 'token' ? '' : sessionId(input);
     if (stage === 'token' && !timingSafeEqual(sha(request.headers.authorization ?? ''), sha('Bearer ' + secret))) {
@@ -124,7 +124,7 @@ function protectedRequest(stage, input, now, request) {
     return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
 }
 
-function initialize(data, now, ip) {
+function initialize(data, now, ip, transportKey) {
     if (!config.modes.includes(data.mode)) throw fail(400, 'invalid_mode');
     const generation = typeof data.generation === 'string' && /^[a-f0-9]{16}$/.test(data.generation) ?
         query('SELECT id,retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?', data.generation, now) : null;
@@ -133,7 +133,14 @@ function initialize(data, now, ip) {
     const id = generation.id + randomBytes(24).toString('hex');
     const key = randomBytes(32);
     run('INSERT INTO challenges(id, mode, key, expires) VALUES(?,?,?,?)', id, data.mode, key, now + 180);
-    return {id, key: key.toString('base64'), probes: config.environment_probes};
+    try {
+        const settings = query('SELECT fp_limit FROM runtime_policy');
+        const gate = issueGate(data, transportKey, generation.id, id, ip.address, now, settings.fp_limit);
+        return {id, key: key.toString('base64'), ...gate};
+    } catch (error) {
+        run('DELETE FROM challenges WHERE id=?', id);
+        throw error;
+    }
 }
 function recordReputation({source, device}, amount, now) {
     run('INSERT INTO reputation(subject,score,expires) VALUES(?1,max(0,?3),?4+1200),(?2,max(0,?3),?4+1200) ON CONFLICT(subject) DO UPDATE SET score=max(0,min(16,CASE WHEN reputation.expires>?4 THEN reputation.score+?3 ELSE ?3 END)),expires=CASE WHEN ?3>0 THEN excluded.expires ELSE reputation.expires END', source, device, amount, now);
@@ -143,9 +150,6 @@ function issuePuzzle(data, now, id, ip) {
     const row = query('SELECT mode,key FROM challenges WHERE id=? AND expires>? AND answer IS NULL', id, now);
     if (!row || !config.modes.includes(row.mode)) throw fail(409, 'challenge_unavailable');
     const settings = query('SELECT fp_limit,scatter FROM runtime_policy');
-    if (data.phase === 'honey') {
-        return handshake(data, row.key, id, ip.address, now, settings.fp_limit);
-    }
     const gate = requireGate(data, id, now);
     const nonce = data.nonce;
     if (!hashwx.verify(gate.salt, nonce, 10000 * 2 ** (gate.difficulty - 10))) {
@@ -159,40 +163,42 @@ function issuePuzzle(data, now, id, ip) {
     return {mode: row.mode, ...board};
 }
 
-function handshake(data, key, id, address, now, limit) {
-    const names = [...config.environment_probes, 'fingerprint'];
+function validFingerprintValue(value) {
+    const scalar = item => item === null || typeof item === 'boolean' || typeof item === 'string' || Number.isFinite(item);
+    return scalar(value) || (Array.isArray(value) && value.length <= 8 && value.every(scalar));
+}
+
+function issueGate(data, key, generation, id, address, now, limit) {
+    const names = [...config.environment_probes, ...config.fingerprint_fields];
     const items = data.items;
     let environment;
     try {
         if (!items || Object.keys(items).length !== names.length) throw Error();
         environment = Object.fromEntries(names.map(name => {
-            if (!Object.hasOwn(items, name) || typeof items[name] !== 'string' || items[name].length > 128) throw Error();
+            if (!Object.hasOwn(items, name) || typeof items[name] !== 'string' || items[name].length > 512) throw Error();
             const packet = bytes(items[name]);
-            const context = Buffer.from('dino-v6|environment|' + id + '|' + name);
+            const context = Buffer.from('dino-v7|environment|' + generation + '|' + name);
             return [name, JSON.parse(layer(key, id, 0, context, packet.subarray(0, 12), packet.subarray(12), true))];
         }));
         if (!config.environment_probes.every(name => typeof environment[name] === 'boolean') ||
-            typeof environment.fingerprint !== 'string' || !tokenPattern.test(environment.fingerprint)) throw Error();
+            !config.fingerprint_fields.every(name => validFingerprintValue(environment[name]))) throw Error();
     } catch {
         throw fail(400, 'invalid_client_data');
     }
-    const {fingerprint} = environment;
+    const fingerprint = sha(JSON.stringify(config.fingerprint_fields.map(name => environment[name]))).toString('hex');
+    if (!environment.wasm && !query('SELECT sha256_compat FROM pow_compatibility WHERE id=1').sha256_compat) {
+        throw fail(403, 'browser_update_required');
+    }
     const weight = 1 + 3 * Number(environment.webdriver) +
         Number(!environment.storage && !environment.worker) + Number(!environment.canvas && !environment.webgl);
     const source = sha(secret + '|reputation|source|' + address).toString('hex');
     const device = sha(secret + '|reputation|device|' + fingerprint).toString('hex');
     if (query('SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?', id, now)) throw fail(409, 'challenge_unavailable');
     consumeLimit('fp|' + fingerprint, now, limit, weight);
-    const proof = createHmac('sha256', key).update('dino-honey|' + id).digest('hex');
-    if (data.website !== '' || typeof data.proof !== 'string' || !tokenPattern.test(data.proof) ||
-        !timingSafeEqual(Buffer.from(proof), Buffer.from(data.proof))) {
-        recordReputation({source, device}, 3, now);
-        throw fail(400, 'invalid_handshake');
-    }
     const {total} = query('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', source, device, now);
-    const difficulty = Math.min(14, 10 + Math.floor(total / 4) + Number(weight >= 4));
+    const difficulty = Math.min(14, Math.max(environment.wasm ? 10 : 12, 10 + Math.floor(total / 4) + Number(weight >= 4)));
     const mark = randomBytes(16).toString('hex');
-    const salt = randomBytes(32).toString('hex');
+    const salt = (environment.wasm ? '' : 's') + randomBytes(32).toString('hex');
     if (!run('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING', id, mark, salt, difficulty, source, device, id, now).changes) {
         throw fail(409, 'challenge_unavailable');
     }
@@ -205,7 +211,7 @@ function requireGate(data, id, now) {
     if (typeof data.mark !== 'string' || !/^[0-9a-f]{32}$/.test(data.mark) ||
         !timingSafeEqual(Buffer.from(data.mark), Buffer.from(gate.mark))) {
         recordReputation(gate, 2, now);
-        throw fail(400, 'invalid_handshake');
+        throw fail(400, 'invalid_session_proof');
     }
     return gate;
 }
@@ -286,7 +292,7 @@ const server = createServer(async (request, response) => {
     if (match && request.method === 'GET') {
         try {
             const {status, body} = widgetDelivery.delivery(db, match[1],
-                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '');
+                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '', request.headers['x-dino-pow'] ?? '');
             return json(response, status, body);
         } catch {
             return json(response, 503, {error: 'unavailable'});
@@ -295,7 +301,7 @@ const server = createServer(async (request, response) => {
     if ((url === '/load.js') && request.method === 'GET') {
         let widget;
         try {
-            widget = query('SELECT widget FROM current_widget_v6')?.widget;
+            widget = query('SELECT widget FROM current_widget_v7_split')?.widget;
             if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
                 {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
         } catch (error) {
@@ -342,7 +348,7 @@ const server = createServer(async (request, response) => {
             const source = sha(secret + '|reputation|source|' + ip.address).toString('hex');
             consumeLimit('session|' + secure.id, now, 12, gate && gate.source !== source ? 3 : 1);
         }
-        json(response, 200, wrap(url === '/api/init' ? handler(secure.data, now, ip) : handler(secure.data, now, secure.id, ip)));
+        json(response, 200, wrap(url === '/api/init' ? handler(secure.data, now, ip, secure.key) : handler(secure.data, now, secure.id, ip)));
     } catch (error) {
         if (!error.status) console.error(error.name);
         if (error.retry) response.setHeader('Retry-After', String(error.retry));

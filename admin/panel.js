@@ -51,7 +51,10 @@ async function load() {
     const {settings, backgrounds} = snapshot;
     for (const key of Object.keys(fields)) find(key).value = settings[key];
     find('obfuscation').value = settings.obfuscation;
+    find('chunk_count').value = settings.chunk_count;
+    for (const key of ['self_defending', 'string_calls']) find(key).checked = settings[key] === 1;
     find('ipnet_enabled').checked = settings.ipnet_enabled === 1;
+    find('sha256_compat').checked = settings.sha256_compat === 1;
     showGeneration(snapshot);
     clearPreviews();
     const list = find('backgrounds');
@@ -135,6 +138,10 @@ setInterval(() => refreshGeneration().catch(() => {}), 5000);
 submit('settings', async () => {
     const fieldsInput = Object.fromEntries(Object.keys(fields).map(key => [key, Number(find(key).value)]));
     await request('/settings', 'POST', JSON.stringify({...fieldsInput, obfuscation: find('obfuscation').value,
+        chunk_count: Number(find('chunk_count').value),
+        self_defending: Number(find('self_defending').checked),
+        string_calls: Number(find('string_calls').checked),
+        sha256_compat: Number(find('sha256_compat').checked),
         ipnet_enabled: Number(find('ipnet_enabled').checked), ipnet_noncommercial: find('noncommercial').checked}));
     await load();
 });

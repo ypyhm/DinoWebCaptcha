@@ -8,12 +8,13 @@ const {openHashwx} = require('./hashwx-core.cjs');
 const wasmPath = join(__dirname, '../vendor/hashwx/hashwx.wasm');
 const limit = 0xffffffffffffffffn;
 let engine;
+let verifier;
 
 function isNonce(value) {
     return typeof value === 'string' && /^(0|[1-9][0-9]{0,9})$/.test(value) && Number(value) <= 0xffffffff;
 }
 function context(salt, work) {
-    if (!/^[0-9a-f]{64}$/.test(salt) || ![10000, 20000, 40000, 80000, 160000].includes(work)) {
+    if (!/^[0-9a-f]{64}$/.test(salt) || ![10000, 20000, 40000, 80000, 160000, 320000].includes(work)) {
         throw new Error('Invalid HashWX work parameters');
     }
     engine ??= new WebAssembly.Module(readFileSync(wasmPath));
@@ -32,13 +33,20 @@ function context(salt, work) {
 
 function verify(salt, nonce, work) {
     if (!isNonce(nonce)) return false;
-    const runner = context(salt, work);
-    try {
-        const value = Number(nonce);
-        return runner.prepare(Math.floor(value / 65536))(value) <= runner.target;
-    } finally {
-        runner.close();
+    if (/^s[0-9a-f]{64}$/.test(salt)) {
+        if (![10000, 20000, 40000, 80000, 160000, 320000].includes(work)) return false;
+        const digest = createHash('sha256').update('dino-pow|' + salt + '|' + nonce).digest();
+        return digest.readUInt32BE(0) < Math.floor(4294967296 / work);
     }
+    if (!/^[0-9a-f]{64}$/.test(salt) || ![10000,20000,40000,80000,160000,320000].includes(work)) return false;
+    engine ??= new WebAssembly.Module(readFileSync(wasmPath));
+    verifier ??= openHashwx(engine);
+    const seedInput = Buffer.alloc(40);
+    Buffer.from(salt, 'hex').copy(seedInput);
+    const value = Number(nonce);
+    seedInput.writeUInt32LE(Math.floor(value / 65536), 32);
+    const seed = createHash('sha256').update(seedInput).digest();
+    return verifier.prepare(seed)(value) <= limit / BigInt(work);
 }
 
 if (require.main === module) {

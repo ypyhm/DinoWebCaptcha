@@ -5,6 +5,12 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,7 +50,7 @@ public final class Server {
     private final Protocol protocol;
     private final Boards boards;
 
-    private record Protocol(int version, List<String> modes, List<String> environment_probes) {}
+    private record Protocol(int version, List<String> modes, List<String> environment_probes, List<String> fingerprint_fields) {}
     private record Envelope(String stage, String id, byte[] key, String requestIv, JsonObject data) {}
     private record Result(int status, Map<String, ?> body) {}
     private record Risk(String ip, int maximum, int retiredWeight) {}
@@ -183,7 +189,7 @@ public final class Server {
     }
 
     private static String aad(String stage, String direction, String id, String nonce) {
-        return String.join("|", "dino-v6", stage, direction, id, nonce);
+        return String.join("|", "dino-v7", stage, direction, id, nonce);
     }
 
     private static JsonElement parse(byte[] body) throws IOException {
@@ -210,7 +216,7 @@ public final class Server {
         if (stage.equals("init")) {
             id = text(data, "generation");
             if (!GEN.matcher(id).matches()) throw new ApiError(409, "generation_expired");
-            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v6 WHERE generation=?", id);
+            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v7 WHERE generation=?", id);
                  var row = query.executeQuery()) {
                 if (!row.next()) throw new ApiError(409, "generation_expired");
                 key = bootstrapKey(row.getString(1), text(data, "client"));
@@ -276,7 +282,8 @@ public final class Server {
         }
     }
 
-    private Map<String, ?> initialize(Connection db, JsonObject input, long now, Risk risk) throws Exception {
+    private Map<String, ?> initialize(Connection db, Envelope envelope, long now, Risk risk) throws Exception {
+        var input = envelope.data;
         String mode = text(input, "mode"), generation = text(input, "generation");
         if (!protocol.modes.contains(mode)) throw new ApiError(400, "invalid_mode");
         if (!GEN.matcher(generation).matches()) throw new ApiError(409, "generation_expired");
@@ -290,7 +297,21 @@ public final class Server {
         String id = generation + HEX.formatHex(random(24));
         byte[] key = random(32);
         exec(db, "INSERT INTO challenges(id,mode,key,expires) VALUES(?,?,?,?)", id, mode, key, now + 180);
-        return Map.of("id", id, "key", b64(key), "probes", protocol.environment_probes);
+        try {
+            int limit;
+            try (var query = prepare(db,"SELECT fp_limit FROM runtime_policy"); var row = query.executeQuery()) {
+                row.next();
+                limit = row.getInt(1);
+            }
+            var gate = issueGate(db, envelope, id, now, risk.ip, limit);
+            Map<String,Object> response = new LinkedHashMap<>(gate);
+            response.put("id",id);
+            response.put("key",b64(key));
+            return response;
+        } catch (Exception error) {
+            exec(db,"DELETE FROM challenges WHERE id=?",id);
+            throw error;
+        }
     }
 
     private record ChallengeGate(String mark, String salt, int difficulty, String source, String device) {}
@@ -313,7 +334,7 @@ public final class Server {
         String mark = text(envelope.data, "mark");
         if (!mark.matches("[0-9a-f]{32}") || !MessageDigest.isEqual(utf8(mark), utf8(gate.mark))) {
             recordReputation(db, gate.source, gate.device, 2, now);
-            throw new ApiError(400, "invalid_handshake");
+            throw new ApiError(400, "invalid_session_proof");
         }
         return gate;
     }
@@ -331,7 +352,6 @@ public final class Server {
             fpLimit = row.getInt(1);
             scatter = row.getInt(2);
         }
-        if (text(envelope.data, "phase").equals("honey")) return handshake(db, envelope, now, risk.ip, fpLimit);
         var gate = requireGate(db, envelope, now);
         String nonce = text(envelope.data, "nonce");
         if (!verifyWork(gate, nonce)) {
@@ -355,79 +375,86 @@ public final class Server {
 
     private boolean verifyWork(ChallengeGate gate, String nonce) throws ApiError, InterruptedException {
         if (!nonce.matches("0|[1-9][0-9]{0,9}") || Long.parseLong(nonce) > 0xffffffffL) return false;
-        Process verifier;
         try {
-            verifier = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/hashwx.cjs").toString(),
-                    gate.salt, nonce, Integer.toString(10000 << (gate.difficulty - 10)))
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT).start();
-        } catch (IOException error) {
-            throw new ApiError(503, "unavailable");
-        }
-        try {
-            if (!verifier.waitFor(5, TimeUnit.SECONDS)) throw new ApiError(503, "unavailable");
-            return switch (verifier.exitValue()) {
-                case 0 -> true;
-                case 1 -> false;
-                default -> throw new ApiError(503, "unavailable");
-            };
-        } finally {
-            if (verifier.isAlive()) verifier.destroyForcibly();
+            var response = requestPow("verify", Map.of("salt",gate.salt,"nonce",nonce,"work",Integer.toString(10000 << (gate.difficulty - 10))));
+            if (response.statusCode() != 200) throw new IOException("PoW verifier unavailable");
+            var result = JSON.fromJson(new String(response.body(), StandardCharsets.UTF_8), JsonObject.class);
+            return result.get("valid").getAsBoolean();
+        } catch (IOException | RuntimeException error) {
+            throw new ApiError(503,"unavailable");
         }
     }
 
-    private Map<String, ?> handshake(Connection db, Envelope envelope, long now, String ip, int fpLimit) throws Exception {
+    private static final HttpClient POW_HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+
+    private static HttpResponse<byte[]> requestPow(String route, Map<String,String> values) throws IOException, InterruptedException {
+        var query = new StringJoiner("&");
+        values.forEach((key,value) -> query.add(key + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8)));
+        var uri = URI.create("http://127.0.0.1:" + env("DINO_POW_PORT","8787") + "/" + route + "?" + query);
+        return POW_HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build(),HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static boolean validFingerprintPart(JsonElement value) {
+        if (!value.isJsonArray()) return value.isJsonNull() || value.isJsonPrimitive();
+        var array = value.getAsJsonArray();
+        if (array.size() > 8) return false;
+        for (var item : array) if (!item.isJsonNull() && !item.isJsonPrimitive()) return false;
+        return true;
+    }
+
+    private Map<String, ?> issueGate(Connection db, Envelope envelope, String id, long now, String ip, int fpLimit) throws Exception {
         var items = envelope.data.get("items");
-        if (items == null || !items.isJsonObject() || items.getAsJsonObject().size() != protocol.environment_probes.size() + 1) {
+        if (items == null || !items.isJsonObject() || items.getAsJsonObject().size() != protocol.environment_probes.size() + protocol.fingerprint_fields.size()) {
             throw new ApiError(400, "invalid_client_data");
         }
         var names = new ArrayList<>(protocol.environment_probes);
-        names.add("fingerprint");
+        names.addAll(protocol.fingerprint_fields);
         var signals = new JsonObject();
         try {
             for (String name : names) {
                 String value = text(items.getAsJsonObject(), name);
-                if (value.length() > 128) throw new IllegalArgumentException();
+                if (value.length() > 512) throw new IllegalArgumentException();
                 byte[] packet = decode(value);
                 if (packet.length <= 28) throw new IllegalArgumentException();
-                String context = "dino-v6|environment|" + envelope.id + "|" + name;
+                String context = "dino-v7|environment|" + envelope.id + "|" + name;
                 byte[] clear = layer(Cipher.DECRYPT_MODE, envelope.key, envelope.id, 0, context,
                         Arrays.copyOfRange(packet, 0, 12), Arrays.copyOfRange(packet, 12, packet.length));
                 var decoded = JsonParser.parseString(new String(clear, StandardCharsets.UTF_8));
-                if (!decoded.isJsonPrimitive() || (name.equals("fingerprint")
-                        ? !decoded.getAsJsonPrimitive().isString() || !ID.matcher(decoded.getAsString()).matches()
-                        : !decoded.getAsJsonPrimitive().isBoolean())) throw new IllegalArgumentException();
+                boolean valid = protocol.environment_probes.contains(name)
+                        ? decoded.isJsonPrimitive() && decoded.getAsJsonPrimitive().isBoolean()
+                        : validFingerprintPart(decoded);
+                if (!valid) throw new IllegalArgumentException();
                 signals.add(name, decoded);
             }
         } catch (GeneralSecurityException | RuntimeException e) {
             throw new ApiError(400, "invalid_client_data");
         }
-        String fp = signals.get("fingerprint").getAsString();
+        var parts = new JsonArray();
+        for (String field : protocol.fingerprint_fields) parts.add(signals.get(field));
+        String fp = digest(JSON.toJson(parts));
+        if (!signals.get("wasm").getAsBoolean()) {
+            try (var query = prepare(db, "SELECT sha256_compat FROM pow_compatibility WHERE id=1"); var row = query.executeQuery()) {
+                if (!row.next() || row.getInt(1) == 0) throw new ApiError(403, "browser_update_required");
+            }
+        }
         int weight = 1 + (signals.get("webdriver").getAsBoolean() ? 3 : 0)
                 + (!signals.get("storage").getAsBoolean() && !signals.get("worker").getAsBoolean() ? 1 : 0)
                 + (!signals.get("canvas").getAsBoolean() && !signals.get("webgl").getAsBoolean() ? 1 : 0);
-        if (readGate(db, envelope.id, now) != null) throw new ApiError(409, "challenge_unavailable");
+        if (readGate(db, id, now) != null) throw new ApiError(409, "challenge_unavailable");
         limit(db, "fp|" + fp, now, fpLimit, weight);
         String source = digest(secret + "|reputation|source|" + ip);
         String device = digest(secret + "|reputation|device|" + fp);
-        var mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(envelope.key, "HmacSHA256"));
-        String expected = HEX.formatHex(mac.doFinal(utf8("dino-honey|" + envelope.id)));
-        String proof = text(envelope.data, "proof");
-        var trap = envelope.data.get("website");
-        if (trap == null || !trap.isJsonPrimitive() || !trap.getAsJsonPrimitive().isString() || !trap.getAsString().isEmpty() ||
-                !ID.matcher(proof).matches() || !MessageDigest.isEqual(utf8(proof), utf8(expected))) {
-            recordReputation(db, source, device, 3, now);
-            throw new ApiError(400, "invalid_handshake");
-        }
         int total;
         try (var query = prepare(db, "SELECT coalesce(sum(score),0) FROM reputation WHERE subject IN (?,?) AND expires>?",
                 source, device, now); var row = query.executeQuery()) {
             total = row.next() ? row.getInt(1) : 0;
         }
         int difficulty = Math.min(14, 10 + total / 4 + (weight >= 4 ? 1 : 0));
-        String mark = HEX.formatHex(random(16)), salt = HEX.formatHex(random(32));
+        boolean wasm = signals.get("wasm").getAsBoolean();
+        if (!wasm) difficulty = Math.max(12, difficulty);
+        String mark = HEX.formatHex(random(16)), salt = (wasm ? "" : "s") + HEX.formatHex(random(32));
         if (exec(db, "INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
-                envelope.id, mark, salt, difficulty, source, device, envelope.id, now) != 1) {
+                id, mark, salt, difficulty, source, device, id, now) != 1) {
             throw new ApiError(409, "challenge_unavailable");
         }
         return Map.of("mark", mark, "salt", salt, "work", 10000 << (difficulty - 10));
@@ -551,7 +578,7 @@ public final class Server {
                     limit(db, "session|" + request.id, now, 12, weight);
                 }
                 Map<String, ?> result = switch (stage) {
-                    case "init" -> initialize(db, request.data, now, risk);
+                    case "init" -> initialize(db, request, now, risk);
                     case "puzzle" -> puzzle(db, request, now, risk);
                     case "verify" -> verify(db, request, now);
                     default -> redeem(db, request, now);
@@ -565,7 +592,7 @@ public final class Server {
     }
 
     private byte[] widget() throws Exception {
-        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v6"); var row = query.executeQuery()) {
+        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v7_split"); var row = query.executeQuery()) {
             if (row.next()) return utf8(row.getString(1));
         }
         var process = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/generations.cjs").toString(), database.toString())
@@ -603,21 +630,10 @@ public final class Server {
                 if (chunk.matches() && exchange.getRequestMethod().equals("GET")) {
                     String salt = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Salt"), "");
                     String nonce = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Nonce"), "");
-                    var helper = new ProcessBuilder(env("DINO_NODE","node"), root.resolve("web/delivery.cjs").toString(),
-                            database.toString(), chunk.group(1), salt, nonce).redirectError(ProcessBuilder.Redirect.INHERIT).start();
-                    try {
-                        var output = CompletableFuture.supplyAsync(() -> {
-                            try (var stream = helper.getInputStream()) { return stream.readNBytes(400000); }
-                            catch (IOException error) { throw new java.io.UncheckedIOException(error); }
-                        });
-                        byte[] wire = output.get(8, TimeUnit.SECONDS);
-                        if (!helper.waitFor(1, TimeUnit.SECONDS) || helper.exitValue() != 0) throw new IOException();
-                        var delivery = JSON.fromJson(new String(wire, StandardCharsets.UTF_8), JsonObject.class);
-                        send(exchange, delivery.get("status").getAsInt(), "application/json", utf8(JSON.toJson(delivery.get("body"))));
-                        return;
-                    } finally {
-                        if (helper.isAlive()) helper.destroyForcibly();
-                    }
+                    var delivery = requestPow("bundle", Map.of("generation",chunk.group(1),"salt",salt,"nonce",nonce,
+                            "algorithm",Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Pow"),"")));
+                    send(exchange, delivery.statusCode(), "application/json", delivery.body());
+                    return;
                 }
                 if (!STAGES.contains(path)) throw new ApiError(404, "not_found");
                 result = api(exchange, path.substring(5));

@@ -23,6 +23,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,9 +38,10 @@ import (
 )
 
 type protocol struct {
-	Version int      `json:"version"`
-	Modes   []string `json:"modes"`
-	Probes  []string `json:"environment_probes"`
+	Version      int      `json:"version"`
+	Modes        []string `json:"modes"`
+	Fingerprints []string `json:"fingerprint_fields"`
+	Probes       []string `json:"environment_probes"`
 }
 
 type server struct {
@@ -162,7 +164,7 @@ type envelope struct {
 }
 
 func aad(stage, direction, id, nonce string) []byte {
-	return []byte("dino-v6|" + stage + "|" + direction + "|" + id + "|" + nonce)
+	return []byte("dino-v7|" + stage + "|" + direction + "|" + id + "|" + nonce)
 }
 
 func messageLayer(key []byte, id string, index int, context, iv, data []byte, decrypt bool) ([]byte, error) {
@@ -283,7 +285,7 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
 		var private string
-		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v6 WHERE generation=?", id).Scan(&private)
+		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v7 WHERE generation=?", id).Scan(&private)
 		if errors.Is(err, sql.ErrNoRows) {
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
@@ -420,7 +422,7 @@ func (s *server) risk(r *http.Request, now int64, enqueue bool) (riskPolicy, err
 	return riskPolicy{ip, general, weight}, nil
 }
 
-func (s *server) initialize(ctx context.Context, input payload, now int64, risk riskPolicy) (map[string]any, error) {
+func (s *server) initialize(ctx context.Context, input payload, now int64, risk riskPolicy, transportKey []byte) (map[string]any, error) {
 	mode, generation := input.text("mode"), input.text("generation")
 	if !slices.Contains(s.config.Modes, mode) {
 		return nil, fail(400, "invalid_mode")
@@ -443,7 +445,21 @@ func (s *server) initialize(ctx context.Context, input payload, now int64, risk 
 	}
 	id, key := generation+hex.EncodeToString(randomBytes(24)), randomBytes(32)
 	_, err = s.db.ExecContext(ctx, "INSERT INTO challenges(id,mode,key,expires) VALUES(?,?,?,?)", id, mode, key, now+180)
-	return map[string]any{"id": id, "key": base64.StdEncoding.EncodeToString(key), "probes": s.config.Probes}, err
+	if err != nil {
+		return nil, err
+	}
+	var limit int64
+	err = s.db.QueryRowContext(ctx, "SELECT fp_limit FROM runtime_policy").Scan(&limit)
+	var result map[string]any
+	if err == nil {
+		result, err = s.issueGate(ctx, input, transportKey, generation, id, now, risk.ip, limit)
+	}
+	if err != nil {
+		_, _ = s.db.ExecContext(ctx, "DELETE FROM challenges WHERE id=?", id)
+		return nil, err
+	}
+	result["id"], result["key"] = id, base64.StdEncoding.EncodeToString(key)
+	return result, nil
 }
 
 type challengeGate struct {
@@ -452,7 +468,7 @@ type challengeGate struct {
 }
 
 var proofNonce = regexp.MustCompile(`^(0|[1-9][0-9]{0,9})$`)
-var honeyMark = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var gateMark = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func recordReputation(ctx context.Context, executor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -478,32 +494,27 @@ func (s *server) requireGate(ctx context.Context, id string, data payload, now i
 		return gate, err
 	}
 	mark := data.text("mark")
-	if !honeyMark.MatchString(mark) || subtle.ConstantTimeCompare([]byte(mark), []byte(gate.mark)) != 1 {
+	if !gateMark.MatchString(mark) || subtle.ConstantTimeCompare([]byte(mark), []byte(gate.mark)) != 1 {
 		if err := recordReputation(ctx, s.db, gate, 2, now); err != nil {
 			return gate, err
 		}
-		return gate, fail(400, "invalid_handshake")
+		return gate, fail(400, "invalid_session_proof")
 	}
 	return gate, nil
 }
 
 func (s *server) puzzle(ctx context.Context, data payload, id string, now int64, risk riskPolicy) (map[string]any, error) {
 	var mode string
-	var key []byte
-	err := s.db.QueryRowContext(ctx, "SELECT mode,key FROM challenges WHERE id=? AND expires>? AND answer IS NULL", id, now).Scan(&mode, &key)
+	err := s.db.QueryRowContext(ctx, "SELECT mode FROM challenges WHERE id=? AND expires>? AND answer IS NULL", id, now).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fail(409, "challenge_unavailable")
 	}
 	if err != nil {
 		return nil, err
 	}
-	var fpLimit int64
 	var scatter int
-	if err = s.db.QueryRowContext(ctx, "SELECT fp_limit,scatter FROM runtime_policy").Scan(&fpLimit, &scatter); err != nil {
+	if err = s.db.QueryRowContext(ctx, "SELECT scatter FROM runtime_policy").Scan(&scatter); err != nil {
 		return nil, err
-	}
-	if data.text("phase") == "honey" {
-		return s.handshake(ctx, data, key, id, now, risk.ip, fpLimit)
 	}
 	gate, err := s.requireGate(ctx, id, data, now)
 	if err != nil {
@@ -553,37 +564,71 @@ func (s *server) verifyWork(ctx context.Context, gate challengeGate, nonce strin
 	if _, err := strconv.ParseUint(nonce, 10, 32); err != nil {
 		return false, nil
 	}
-	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	err := exec.CommandContext(deadline, env("DINO_NODE", "node"), filepath.Join(s.root, "web/hashwx.cjs"),
-		gate.salt, nonce, strconv.Itoa(10000<<(gate.difficulty-10))).Run()
-	if err == nil {
-		return true, nil
+	status, bytes, err := requestPow(ctx, "verify", url.Values{"salt": {gate.salt}, "nonce": {nonce}, "work": {strconv.Itoa(10000 << (gate.difficulty - 10))}})
+	var result struct{ Valid *bool }
+	if err != nil || status != 200 || json.Unmarshal(bytes, &result) != nil || result.Valid == nil {
+		return false, fail(503, "unavailable")
 	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return false, nil
-	}
-	return false, fail(503, "unavailable")
+	return *result.Valid, nil
 }
 
-func (s *server) handshake(ctx context.Context, data payload, key []byte, id string, now int64, address string, fpLimit int64) (map[string]any, error) {
+var powHTTP = &http.Client{Timeout: 5 * time.Second}
+
+func requestPow(ctx context.Context, route string, values url.Values) (int, []byte, error) {
+	address := "http://127.0.0.1:" + env("DINO_POW_PORT", "8787") + "/" + route + "?" + values.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	response, err := powHTTP.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 400000))
+	return response.StatusCode, body, err
+}
+
+func validFingerprintPart(value any) bool {
+	scalar := func(item any) bool {
+		switch item.(type) {
+		case nil, string, bool, float64:
+			return true
+		default:
+			return false
+		}
+	}
+	if values, ok := value.([]any); ok {
+		if len(values) > 8 {
+			return false
+		}
+		for _, item := range values {
+			if !scalar(item) {
+				return false
+			}
+		}
+		return true
+	}
+	return scalar(value)
+}
+
+func (s *server) issueGate(ctx context.Context, data payload, key []byte, generation, id string, now int64, address string, fpLimit int64) (map[string]any, error) {
 	if _, err := s.readGate(ctx, id, now); err == nil {
 		return nil, fail(409, "challenge_unavailable")
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	var items map[string]string
-	if json.Unmarshal(data["items"], &items) != nil || len(items) != len(s.config.Probes)+1 {
+	if json.Unmarshal(data["items"], &items) != nil || len(items) != len(s.config.Probes)+len(s.config.Fingerprints) {
 		return nil, fail(400, "invalid_client_data")
 	}
 	open := func(name string) ([]byte, error) {
 		value := items[name]
 		packet, err := decode64(value)
-		if err != nil || len(value) > 128 || len(packet) <= 28 {
+		if err != nil || len(value) > 512 || len(packet) <= 28 {
 			return nil, fail(400, "invalid_client_data")
 		}
-		return messageLayer(key, id, 0, []byte("dino-v6|environment|"+id+"|"+name), packet[:12], packet[12:], true)
+		return messageLayer(key, generation, 0, []byte("dino-v7|environment|"+generation+"|"+name), packet[:12], packet[12:], true)
 	}
 	environment := make(map[string]bool, len(s.config.Probes))
 	for _, name := range s.config.Probes {
@@ -593,10 +638,25 @@ func (s *server) handshake(ctx context.Context, data payload, key []byte, id str
 		}
 		environment[name] = string(clear) == "true"
 	}
-	clear, err := open("fingerprint")
-	var fingerprint string
-	if err != nil || json.Unmarshal(clear, &fingerprint) != nil || !idPattern.MatchString(fingerprint) {
-		return nil, fail(400, "invalid_client_data")
+	parts := make([]any, 0, len(s.config.Fingerprints))
+	for _, name := range s.config.Fingerprints {
+		clear, err := open(name)
+		var part any
+		if err != nil || json.Unmarshal(clear, &part) != nil || !validFingerprintPart(part) {
+			return nil, fail(400, "invalid_client_data")
+		}
+		parts = append(parts, part)
+	}
+	wire, _ := json.Marshal(parts)
+	fingerprint := digest(string(wire))
+	if !environment["wasm"] {
+		var enabled int
+		if err := s.db.QueryRowContext(ctx, "SELECT sha256_compat FROM pow_compatibility WHERE id=1").Scan(&enabled); err != nil {
+			return nil, err
+		}
+		if enabled == 0 {
+			return nil, fail(403, "browser_update_required")
+		}
 	}
 	weight := int64(1)
 	if environment["webdriver"] {
@@ -612,17 +672,6 @@ func (s *server) handshake(ctx context.Context, data payload, key []byte, id str
 		return nil, err
 	}
 	gate := challengeGate{source: digest(s.secret + "|reputation|source|" + address), device: digest(s.secret + "|reputation|device|" + fingerprint)}
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("dino-honey|" + id))
-	proof := data.text("proof")
-	var trap *string
-	if json.Unmarshal(data["website"], &trap) != nil || trap == nil || *trap != "" ||
-		!idPattern.MatchString(proof) || subtle.ConstantTimeCompare([]byte(proof), []byte(hex.EncodeToString(mac.Sum(nil)))) != 1 {
-		if err := recordReputation(ctx, s.db, gate, 3, now); err != nil {
-			return nil, err
-		}
-		return nil, fail(400, "invalid_handshake")
-	}
 	var total int
 	if err := s.db.QueryRowContext(ctx, "SELECT coalesce(sum(score),0) FROM reputation WHERE subject IN (?,?) AND expires>?",
 		gate.source, gate.device, now).Scan(&total); err != nil {
@@ -635,6 +684,10 @@ func (s *server) handshake(ctx context.Context, data payload, key []byte, id str
 	gate.difficulty = min(14, difficulty)
 	gate.mark = hex.EncodeToString(randomBytes(16))
 	gate.salt = hex.EncodeToString(randomBytes(32))
+	if !environment["wasm"] {
+		gate.salt = "s" + gate.salt
+		gate.difficulty = max(12, gate.difficulty)
+	}
 	result, err := s.db.ExecContext(ctx, "INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
 		id, gate.mark, gate.salt, gate.difficulty, gate.source, gate.device, id, now)
 	if err != nil {
@@ -769,7 +822,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 	}
 	switch stage {
 	case "init":
-		return s.initialize(ctx, data, now, risk)
+		return s.initialize(ctx, data, now, risk, secure.key)
 	case "puzzle":
 		return s.puzzle(ctx, data, secure.id, now, risk)
 	case "verify":
@@ -793,26 +846,24 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if part := chunkPath.FindStringSubmatch(r.URL.Path); part != nil && r.Method == http.MethodGet {
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-		defer cancel()
-		bytes, err := exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/delivery.cjs"),
-			s.database, part[1], r.Header.Get("X-Dino-Salt"), r.Header.Get("X-Dino-Nonce")).Output()
-		var result struct {
-			Status int
-			Body   map[string]any
-		}
-		if err != nil || json.Unmarshal(bytes, &result) != nil {
+		status, bytes, err := requestPow(r.Context(), "bundle", url.Values{
+			"generation": {part[1]}, "salt": {r.Header.Get("X-Dino-Salt")},
+			"nonce": {r.Header.Get("X-Dino-Nonce")}, "algorithm": {r.Header.Get("X-Dino-Pow")},
+		})
+		if err != nil {
 			writeJSON(w, 503, map[string]any{"error": "unavailable"})
-		} else {
-			writeJSON(w, result.Status, result.Body)
+			return
 		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(bytes)
 		return
 	}
 	if (r.URL.Path == "/load.js") && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		var js []byte
-		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v6").Scan(&js)
+		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v7_split").Scan(&js)
 		if errors.Is(err, sql.ErrNoRows) {
 			js, err = exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/generations.cjs"), s.database).Output()
 		}

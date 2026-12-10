@@ -14,7 +14,7 @@ assert.doesNotMatch(asset, /\/\* Size alignment|[ \t]{1000,}/);
 const {key, blocks, generation} = JSON.parse(manifest[0]);
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const aes = Buffer.from(sha256(Buffer.from(key, 'hex')), 'hex');
-assert.ok(blocks.length >= 5 && blocks.length <= 8);
+assert.ok(blocks.length >= 3 && blocks.length <= 5);
 const ids = new Set(blocks.map(({id}) => id));
 assert.equal(ids.size, blocks.length);
 const registrations = new Map();

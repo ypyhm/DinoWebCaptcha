@@ -7,12 +7,6 @@ Api::serve('puzzle', static function (Api $api, object $request, string $id): ar
     $row = $api->row('SELECT mode,key FROM challenges WHERE id=? AND expires>? AND answer IS NULL', $id, $api->now);
     if (!$row || !in_array($row['mode'], Api::protocol()['modes'], true)) throw new ApiError('challenge_unavailable', 409);
     $settings = $api->row('SELECT fp_limit,scatter FROM runtime_policy');
-    if (($request->phase ?? '') === 'honey') {
-        $env = Api::clientItems($id, $row['key'], $request->items ?? null);
-        $request->fingerprint = $env->fingerprint;
-        $weight = 1 + 3 * (int)$env->webdriver + (int)(!$env->storage && !$env->worker) + (int)(!$env->canvas && !$env->webgl);
-        return $api->handshake($id, $row['key'], $request, $weight, (int)$settings['fp_limit']);
-    }
     $gate = $api->gate($id, $request);
     $nonce = $request->nonce ?? null;
     if (!$api->verifyWork($gate, $nonce)) {

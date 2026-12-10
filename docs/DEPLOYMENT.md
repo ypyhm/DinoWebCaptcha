@@ -5,7 +5,7 @@
 1. 选择一个后端。将仓库放在业务站点的公开目录之外，数据库和密钥仅供服务进程读取。
 2. 生成并保存 `DINO_SECRET`。同一个服务实例的所有 worker 与业务核销端使用相同密钥。
 3. 用 `DINO_DB` 设置本机持久磁盘上的 SQLite 文件绝对路径。服务账户必须能写入数据库所在目录。SQLite 会在同目录创建 WAL 文件。
-4. 将接口和 Widget 接到业务站点的同一 HTTPS 源。默认每个 IP 每分钟最多 90 个浏览器接口请求。初始化最多 45 次，握手与取题合计最多 24 次，提交最多 24 次。指纹出题每分钟限 120 个权重点，环境风险信号可增加单次权重。保留反向代理真实地址。
+4. 将接口和 Widget 接到业务站点的同一 HTTPS 源。默认每个 IP 每分钟最多 90 个浏览器接口请求。初始化最多 45 次，取题最多 24 次，提交最多 24 次。指纹出题每分钟限 120 个权重点，环境风险信号可增加单次权重。保留反向代理真实地址。
 
 所有版本部署前在仓库根目录运行 `npm ci`，动态混淆构建需要 Node.js 24.2+。升级时同步部署后端、共享协议和 `web/`。新数据库会按 `shared/schema.sql` 自动建表。使用旧配置表的实例需执行下方升级步骤。
 
@@ -22,11 +22,11 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | `DINO_ADMIN_SECRET` | 管理后台单独使用的密钥，至少 32 字节 |
 | `DINO_IMAGE_API_KEY` / `DINO_IMAGE_MODEL` | 可选。智谱图像生成凭据和模型名 |
 
-## 🔄 升级至通信协议 v6
+## 🔄 升级至通信协议 v7
 
-同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v5 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v6 JS。切换后让已打开的验证页面刷新加载器。
+同步部署五种后端中正在使用的版本、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v6 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v7 JS。切换后让已打开的验证页面刷新加载器。
 
-数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v6 代际密钥的 Widget 不会作为当前代下发。握手、PoW 和信誉评分随 v6 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
+数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v7 代际密钥的 Widget 不会作为当前代下发。PoW 和信誉评分随 v7 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
 
 ## 🗄️ 数据库结构与升级
 
@@ -35,9 +35,9 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | SQL 表 | 内容 |
 | --- | --- |
 | `configuration` | 单行运行配置。分钟数、限流阈值和开关使用有约束的整数列 |
-| `challenges`、`hashwx_gates`、`tokens` | 有效期内的验证会话、握手和工作量参数，以及一次性业务令牌 |
+| `challenges`、`hashwx_gates`、`tokens` | 有效期内的验证会话、工作量参数，以及一次性业务令牌 |
 | `reputation` | 短期来源和设备信誉分 |
-| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v6` | JS 代、分块、跨进程构建锁与代际私钥 |
+| `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v7` | JS 代、分块、跨进程构建锁与代际私钥 |
 | `limits`、`ip_regions`、`backgrounds` | 限流计数、地区查询队列和缓存、题图背景 |
 
 首次安装可以直接启动服务，由后端建表。需要预先初始化时，从仓库根目录执行以下命令。使用 SQLite 3.37 或更新版本。
@@ -66,17 +66,24 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 
 ## 📥 加载器与资源证明
 
+升级 WebAssembly 兼容工作量验证后，通过管理后台手动换代一次，使新加载器立即生效。正常自动换代也会启用新加载器。反向代理须向后端保留 `X-Dino-Pow` 请求头。
+
+管理后台的「风控与题图」提供 SHA-256 兼容开关，默认开启。保存后即时影响资源下载和新验证会话。关闭后，无法运行 WebAssembly 的浏览器会看到「请更新浏览器」。
+
 业务页引用 `/load.js`。旧 `/widget.js` 已停用。更新时将 `web/delivery.cjs` 与 `shared/schema.sql` 一同部署。首次启动会生成符合新格式的 JS 代。旧格式的分块 URL 返回 404。
 
 反向代理应转发 `/widget-chunks/` 及 `X-Dino-Salt`、`X-Dino-Nonce` 请求头。此路径使用 `Cache-Control: no-store`，CDN 不应缓存挑战或资源响应。加载器仍要公开下发，浏览器才能解题。业务 JS 在验证资源证明后发放。
 
 ## ⚙️ HashWX 检查
 
-部署时保留 `vendor/hashwx/hashwx.wasm` 和 `web/hashwx*.cjs`。Node.js 后端在进程内校验。PHP、Python、Java 和 Go 用已有 Node.js 环境执行同一个校验器，单次最多等待 5 秒。校验器不可用时返回 503，避免惩罚用户的信誉。浏览器从同源获取 WASM，要求响应类型为 `application/wasm`。首次部署可用以下命令检查映射，随后在业务页面实际验证一题。
+部署时保留 `vendor/hashwx/hashwx.wasm` 和 `web/hashwx*.cjs`。Node.js 后端在服务进程内复用验证器。PHP、Python、Java 和 Go 需同时运行常驻服务。服务与后端共用同一 `DINO_DB` 和 `DINO_POW_PORT`，监听本机回环地址，默认端口为 8787。使用服务管理器启动并重启该进程。
 
 ```sh
+DINO_DB=/var/lib/dino/captcha.sqlite DINO_POW_PORT=8787 npm run pow
 curl -fsS -D - https://captcha.example.com/hashwx.wasm -o /dev/null
 ```
+
+验证或资源服务不可用时返回 HTTP 503。浏览器同源 WASM 响应类型为 `application/wasm`。
 
 ## ⏱️ 独立自动换代
 
@@ -181,6 +188,8 @@ location ^~ /widget-chunks/ {
 
 ## 🎛️ 管理后台
 
+可设置固定 3、4、5 块或随机 3–5 块，并分别配置分块自守护和函数式字符串调用转换。两项混淆默认开启。设置保存后触发换代，已下发的旧代仍按过渡规则处理。
+
 在仓库根目录设置与后端相同的 `DINO_DB`。生成独立的 `DINO_ADMIN_SECRET`，运行 `npm run admin`，然后在本机浏览器打开 `http://127.0.0.1:8090/` 并输入密钥。管理服务只监听回环，远程操作可用 SSH 端口转发。
 
 - 换代默认每 60 分钟或每代成功验证 500 次，满 50 分钟即可下发新代。换代时旧代至少留 10 分钟，并按配置增加旧代初始化的限流权重。
@@ -215,8 +224,8 @@ def redeem(url, token):
     aead = AESGCM(key)
     nonce = os.urandom(12)
     iv = base64.b64encode(nonce).decode()
-    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v6|token|request||")
-    packet = {"v": 6, "iv": iv, "data": base64.b64encode(cipher).decode()}
+    cipher = aead.encrypt(nonce, json.dumps({"token": token}).encode(), b"dino-v7|token|request||")
+    packet = {"v": 7, "iv": iv, "data": base64.b64encode(cipher).decode()}
     req = Request(url.rstrip("/") + "/api/token", data=json.dumps(packet).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + secret,
@@ -227,7 +236,7 @@ def redeem(url, token):
     except HTTPError:
         return False
     plaintext = aead.decrypt(base64.b64decode(envelope["iv"]), base64.b64decode(envelope["data"]),
-                             ("dino-v6|token|response||" + iv).encode())
+                             ("dino-v7|token|response||" + iv).encode())
     return json.loads(plaintext).get("valid") is True
 ```
 

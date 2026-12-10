@@ -1,6 +1,7 @@
 {
-  "version": 6,
+  "version": 7,
   "modes": ["slider", "slider-v2", "click", "curve", "text", "icon"],
+  "fingerprint_fields": ["fp_platform", "fp_browser", "fp_system", "fp_cores", "fp_memory", "fp_resolution", "fp_locale"],
   "environment_probes": [
     "canvas", "pointer", "touch", "wasm",
     "webdriver", "webgl", "audio", "storage", "worker", "offscreen_canvas", "resize_observer", "intersection_observer",

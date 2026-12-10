@@ -26,13 +26,15 @@ const policy = {
     rotation_minutes: [5, 1440], lead_minutes: [0, 120], success_limit: [1, 100000],
     grace_minutes: [1, 120], ip_limit: [1, 10000], outside_limit: [1, 10000],
     fingerprint_limit: [1, 10000], retired_weight: [0, 10], scatter: [0, 6],
-    ipnet_enabled: [0, 1], ipnet_per_minute: [1, 20],
+    ipnet_enabled: [0, 1], ipnet_per_minute: [1, 20], sha256_compat: [0, 1], chunk_count: [0, 5], self_defending: [0, 1], string_calls: [0, 1],
 };
 const digest = text => createHash('sha256').update(text).digest();
 const fail = (status, message) => Object.assign(new Error(message), {status});
 
 function saveSettings(input) {
     if (!input || Array.isArray(input) || typeof input !== 'object') throw fail(400, '无效设置');
+    if (Object.hasOwn(input, 'chunk_count') && ![0, 3, 4, 5].includes(input.chunk_count)) throw fail(400, '无效分块数量');
+    const chunkKeys = ['chunk_count', 'self_defending', 'string_calls'];
     for (const [key, value] of Object.entries(input)) {
         if (key === 'ipnet_noncommercial') continue;
         if (key === 'obfuscation') {
@@ -49,14 +51,21 @@ function saveSettings(input) {
         }
         const combined = {...before, ...input};
         if (combined.lead_minutes >= combined.rotation_minutes) throw fail(400, '提前量要小于换代周期');
-        const keys = Object.keys(input).filter(key => key !== 'ipnet_noncommercial');
+        const keys = Object.keys(input).filter(key => key !== 'ipnet_noncommercial' && key !== 'sha256_compat' && !chunkKeys.includes(key));
         if (keys.length) {
             const fields = keys.map(key => key + '=?');
-            if (combined.obfuscation !== before.obfuscation) fields.push('rotation_request=rotation_request+1');
             db.prepare('UPDATE configuration SET ' + fields.join(',') + ' WHERE id=1').run(...keys.map(key => input[key]));
         }
         if (input.ipnet_enabled === 0) db.exec('DELETE FROM ip_regions WHERE pending_ip IS NOT NULL');
+        if (Object.hasOwn(input, 'sha256_compat')) db.prepare('UPDATE pow_compatibility SET sha256_compat=? WHERE id=1').run(input.sha256_compat);
+        const chunks = db.prepare('SELECT * FROM chunk_build_settings WHERE id=1').get();
+        const nextChunks = chunkKeys.map(key => input[key] ?? chunks[key]);
+        const chunkChanged = chunkKeys.some((key, index) => chunks[key] !== nextChunks[index]);
+        if (chunkChanged) db.prepare('UPDATE chunk_build_settings SET chunk_count=?, self_defending=?, string_calls=? WHERE id=1').run(...nextChunks);
+        const rotate = combined.obfuscation !== before.obfuscation || chunkChanged;
+        if (rotate) db.exec('UPDATE configuration SET rotation_request=rotation_request+1 WHERE id=1');
         db.exec('COMMIT');
+        return rotate;
     } catch (error) {
         db.exec('ROLLBACK');
         throw error;
@@ -189,11 +198,13 @@ createServer(async (req, res) => {
         if (req.method === 'GET' && path === '/generation') return json(res, 200, generationStatus());
         if (req.method === 'GET' && path === '/settings') {
             const settings = db.prepare('SELECT * FROM configuration WHERE id=1').get();
+            settings.sha256_compat = db.prepare('SELECT sha256_compat FROM pow_compatibility WHERE id=1').get().sha256_compat;
             const backgrounds = db.prepare('SELECT id,created FROM backgrounds ORDER BY id DESC').all();
+            Object.assign(settings, db.prepare('SELECT chunk_count,self_defending,string_calls FROM chunk_build_settings WHERE id=1').get());
             return json(res, 200, {settings, ...generationStatus(), backgrounds});
         }
         if (req.method === 'POST' && path === '/settings') {
-            saveSettings(parse(await body(req, 8192)));
+            if (saveSettings(parse(await body(req, 8192)))) startRotation();
             return json(res, 200, {ok: true});
         }
         if (req.method === 'POST' && path === '/rotate') {

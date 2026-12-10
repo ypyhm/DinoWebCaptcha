@@ -10,6 +10,9 @@ import re
 from secrets import compare_digest, token_bytes, token_hex
 import sqlite3
 import subprocess
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import urlopen
 from time import time
 from wsgiref.simple_server import make_server
 
@@ -60,7 +63,7 @@ def identifier(value):
 
 
 def aad(stage, direction, challenge_id, nonce=""):
-    return f"dino-v6|{stage}|{direction}|{challenge_id}|{nonce}".encode()
+    return f"dino-v7|{stage}|{direction}|{challenge_id}|{nonce}".encode()
 
 
 def message_layer(key, challenge_id, index, context, iv, data, decrypt):
@@ -110,7 +113,7 @@ def protect(db, stage, data, now, auth):
         challenge_id = data.get("generation")
         if not isinstance(challenge_id, str) or not re.fullmatch(r"[0-9a-f]{16}", challenge_id):
             raise ApiError(409, "generation_expired")
-        row = db.execute("SELECT private_key FROM js_transport_keys_v6 WHERE generation=?", (challenge_id,)).fetchone()
+        row = db.execute("SELECT private_key FROM js_transport_keys_v7 WHERE generation=?", (challenge_id,)).fetchone()
         if not row:
             raise ApiError(409, "generation_expired")
         try:
@@ -150,10 +153,10 @@ def protect(db, stage, data, now, auth):
             cipher = AESGCM(key).encrypt(nonce, encode(result), context)
         return {"v": CONFIG["version"], "iv": b64encode(nonce).decode(), "data": b64encode(cipher).decode()}
 
-    return challenge_id, clear, wrap
+    return challenge_id, clear, wrap, key
 
 
-def initialize(db, data, now, risk):
+def initialize(db, data, now, risk, transport_key):
     mode = data.get("mode")
     if mode not in CONFIG["modes"]:
         raise ApiError(400, "invalid_mode")
@@ -169,7 +172,13 @@ def initialize(db, data, now, risk):
     challenge_id, key = generation + token_hex(24), token_bytes(32)
     db.execute("INSERT INTO challenges(id,mode,key,expires) VALUES(?,?,?,?)",
                (challenge_id, mode, key, now + 180))
-    return {"id": challenge_id, "key": b64encode(key).decode("ascii"), "probes": CONFIG["environment_probes"]}
+    try:
+        limit = db.execute("SELECT fp_limit FROM runtime_policy").fetchone()[0]
+        gate = issue_gate(db, data, transport_key, generation, challenge_id, risk[0], now, limit)
+        return {"id": challenge_id, "key": b64encode(key).decode("ascii"), **gate}
+    except Exception:
+        db.execute("DELETE FROM challenges WHERE id=?", (challenge_id,))
+        raise
 
 
 def record_reputation(db, gate, amount, now):
@@ -184,7 +193,7 @@ def require_gate(db, data, challenge_id, now):
     mark = data.get("mark")
     if not isinstance(mark, str) or not re.fullmatch(r"[0-9a-f]{32}", mark) or not compare_digest(mark, gate["mark"]):
         record_reputation(db, gate, 2, now)
-        raise ApiError(400, "invalid_handshake")
+        raise ApiError(400, "invalid_session_proof")
     return gate
 
 
@@ -193,21 +202,14 @@ def puzzle(db, data, now, challenge_id, risk):
     if not row or row["mode"] not in CONFIG["modes"]:
         raise ApiError(409, "challenge_unavailable")
     settings = db.execute("SELECT fp_limit,scatter FROM runtime_policy").fetchone()
-    if data.get("phase") == "honey":
-        return handshake(db, data, row["key"], challenge_id, risk[0], now, settings["fp_limit"])
     gate = require_gate(db, data, challenge_id, now)
     nonce = data.get("nonce")
     valid = isinstance(nonce, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", nonce) and int(nonce) <= 0xffffffff
     if valid:
-        try:
-            result = subprocess.run([os.environ.get("DINO_NODE") or "node", str(ROOT / "web/hashwx.cjs"),
-                                     gate["salt"], nonce, str(10000 << (gate["difficulty"] - 10))],
-                                    timeout=5, stdout=subprocess.DEVNULL)
-            if result.returncode not in (0, 1):
-                raise ApiError(503, "unavailable")
-            valid = result.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            raise ApiError(503, "unavailable") from None
+        status, body = pow_request("verify", salt=gate["salt"], nonce=nonce, work=10000 << (gate["difficulty"] - 10))
+        if status != 200 or type(body.get("valid")) is not bool:
+            raise ApiError(503, "unavailable")
+        valid = body["valid"]
     if not valid:
         record_reputation(db, gate, 3, now)
         raise ApiError(400, "invalid_proof")
@@ -219,8 +221,8 @@ def puzzle(db, data, now, challenge_id, risk):
     return {"mode": row["mode"], **board}
 
 
-def handshake(db, data, key, challenge_id, address, now, limit):
-    names = [*CONFIG["environment_probes"], "fingerprint"]
+def issue_gate(db, data, key, generation, challenge_id, address, now, limit):
+    names = [*CONFIG["environment_probes"], *CONFIG["fingerprint_fields"]]
     items = data.get("items")
     if not isinstance(items, dict) or set(items) != set(names):
         raise ApiError(400, "invalid_client_data")
@@ -228,32 +230,31 @@ def handshake(db, data, key, challenge_id, address, now, limit):
     try:
         for name in names:
             value = items[name]
-            if not isinstance(value, str) or len(value) > 128:
+            if not isinstance(value, str) or len(value) > 512:
                 raise ValueError()
             packet = b64decode(value, validate=True)
-            context = f"dino-v6|environment|{challenge_id}|{name}".encode()
-            env[name] = json.loads(message_layer(key, challenge_id, 0, context, packet[:12], packet[12:], True))
+            context = f"dino-v7|environment|{generation}|{name}".encode()
+            env[name] = json.loads(message_layer(key, generation, 0, context, packet[:12], packet[12:], True))
     except (TypeError, ValueError, InvalidTag):
         raise ApiError(400, "invalid_client_data") from None
-    fingerprint = env["fingerprint"]
+    parts = [env[name] for name in CONFIG["fingerprint_fields"]]
+    def scalar(value):
+        return value is None or type(value) in (int, str, bool, float)
     if (any(type(env.get(name)) is not bool for name in CONFIG["environment_probes"])
-            or not isinstance(fingerprint, str) or not TOKEN_PATTERN.fullmatch(fingerprint)):
+            or not all(scalar(value) or (isinstance(value, list) and len(value) <= 8 and all(map(scalar, value))) for value in parts)):
         raise ApiError(400, "invalid_client_data")
+    fingerprint = digest(json.dumps(parts, ensure_ascii=False))
+    if not env["wasm"] and not db.execute("SELECT sha256_compat FROM pow_compatibility WHERE id=1").fetchone()[0]:
+        raise ApiError(403, "browser_update_required")
     weight = 1 + 3 * env["webdriver"] + (not env["storage"] and not env["worker"]) + (not env["canvas"] and not env["webgl"])
     source = digest(SECRET + "|reputation|source|" + address)
     device = digest(SECRET + "|reputation|device|" + fingerprint)
     if db.execute("SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?", (challenge_id, now)).fetchone():
         raise ApiError(409, "challenge_unavailable")
     consume_limit(db, "fp|" + fingerprint, now, limit, weight)
-    proof = data.get("proof")
-    expected = hmac_digest(key, ("dino-honey|" + challenge_id).encode(), "sha256").hex()
-    if (data.get("website") != "" or not isinstance(proof, str)
-            or not TOKEN_PATTERN.fullmatch(proof) or not compare_digest(proof, expected)):
-        record_reputation(db, {"source": source, "device": device}, 3, now)
-        raise ApiError(400, "invalid_handshake")
     total, = db.execute("SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?", (source, device, now)).fetchone()
-    difficulty = min(14, 10 + total // 4 + (weight >= 4))
-    mark, salt = token_hex(16), token_hex(32)
+    difficulty = min(14, max(10 if env["wasm"] else 12, 10 + total // 4 + (weight >= 4)))
+    mark, salt = token_hex(16), ("" if env["wasm"] else "s") + token_hex(32)
     changed = db.execute("INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
                          (challenge_id, mark, salt, difficulty, source, device, challenge_id, now))
     if not changed.rowcount:
@@ -327,6 +328,19 @@ def client_risk(db, environ, now, lookup):
     return address, cfg["outside_limit"] if country and country != "CN" else cfg["ip_limit"], cfg["retired_weight"]
 
 
+def pow_request(path, **values):
+    port = int(os.environ.get("DINO_POW_PORT", "8787"))
+    try:
+        try:
+            response = urlopen(f"http://127.0.0.1:{port}/{path}?{urlencode(values)}", timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.status, json.loads(response.read(400000))
+    except (OSError, ValueError):
+        raise ApiError(503, "unavailable") from None
+
+
 def process(environ):
     path = environ["PATH_INFO"]
     method = environ["REQUEST_METHOD"]
@@ -337,17 +351,12 @@ def process(environ):
             raise ApiError(503, "unavailable") from None
     part = re.fullmatch(r"/widget-chunks/([a-f0-9]{16})/bundle", path)
     if part and method == "GET":
-        try:
-            output = subprocess.run([os.environ.get("DINO_NODE") or "node", str(ROOT / "web/delivery.cjs"), str(DB),
-                                     part[1], environ.get("HTTP_X_DINO_SALT", ""), environ.get("HTTP_X_DINO_NONCE", "")],
-                                    capture_output=True, check=True, timeout=8)
-            result = json.loads(output.stdout)
-            return encode(result["body"]), result["status"], "application/json; charset=utf-8", ()
-        except (OSError, subprocess.SubprocessError, ValueError):
-            raise ApiError(503, "unavailable") from None
+        status, body = pow_request("bundle", generation=part[1], salt=environ.get("HTTP_X_DINO_SALT", ""),
+                                   nonce=environ.get("HTTP_X_DINO_NONCE", ""), algorithm=environ.get("HTTP_X_DINO_POW", ""))
+        return encode(body), status, "application/json; charset=utf-8", ()
     if path == "/load.js" and method == "GET":
         with closing(connection()) as db:
-            ready = db.execute("SELECT widget FROM current_widget_v6").fetchone()
+            ready = db.execute("SELECT widget FROM current_widget_v7_split").fetchone()
         if ready:
             return ready["widget"].encode(), 200, "text/javascript; charset=utf-8", ()
         try:
@@ -380,7 +389,7 @@ def process(environ):
             consume_limit(db, path[5:] + "|" + risk[0], now, min(risk[1], stage_limit))
         for table in ("challenges", "tokens", "limits", "hashwx_gates", "reputation"):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
-        challenge_id, clear, wrap = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
+        challenge_id, clear, wrap, transport_key = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:
             if path in ("/api/puzzle", "/api/verify"):
                 mark = clear.get("mark")
@@ -389,7 +398,7 @@ def process(environ):
                 source = digest(SECRET + "|reputation|source|" + risk[0])
                 consume_limit(db, "session|" + challenge_id, now, 12, 3 if gate and gate["source"] != source else 1)
             if path == "/api/init":
-                result = initialize(db, clear, now, risk)
+                result = initialize(db, clear, now, risk, transport_key)
             elif path == "/api/puzzle":
                 result = puzzle(db, clear, now, challenge_id, risk)
             else:

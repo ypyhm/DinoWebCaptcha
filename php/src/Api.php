@@ -11,7 +11,7 @@ final class ApiError extends RuntimeException
 
 final class Api
 {
-    public const VERSION = 6;
+    public const VERSION = 7;
     public readonly PDO $db;
     public readonly int $now;
     public string $ip = '';
@@ -144,16 +144,21 @@ final class Api
 
     public static function clientItems(string $id, string $key, mixed $items): object
     {
-        $names = [...self::protocol()['environment_probes'], 'fingerprint'];
+        $names = [...self::protocol()['environment_probes'], ...self::protocol()['fingerprint_fields']];
         if (!$items instanceof stdClass || count(get_object_vars($items)) !== count($names)) throw new ApiError('invalid_client_data', 400);
         $env = new stdClass();
         foreach ($names as $name) {
             $value = $items->$name ?? null;
-            $packet = is_string($value) && strlen($value) <= 128 ? base64_decode($value, true) : false;
+            $packet = is_string($value) && strlen($value) <= 512 ? base64_decode($value, true) : false;
             if ($packet === false || strlen($packet) <= 28) throw new ApiError('invalid_client_data', 400);
-            $clear = self::crypt($key, substr($packet, 0, 12), substr($packet, 12), "dino-v6|environment|$id|$name", true, $id);
-            $env->$name = $clear === false ? null : json_decode($clear);
-            if ($name === 'fingerprint' ? !self::isId($env->$name) : !is_bool($env->$name)) throw new ApiError('invalid_client_data', 400);
+            $clear = self::crypt($key, substr($packet, 0, 12), substr($packet, 12), "dino-v7|environment|$id|$name", true, $id);
+            if ($clear === false) throw new ApiError('invalid_client_data', 400);
+            $env->$name = json_decode($clear);
+            $scalar = static fn($item) => $item === null || is_scalar($item);
+            $valid = in_array($name, self::protocol()['environment_probes'], true)
+                ? is_bool($env->$name)
+                : ($scalar($env->$name) || (is_array($env->$name) && count($env->$name) <= 8 && count(array_filter($env->$name, $scalar)) === count($env->$name)));
+            if (json_last_error() !== JSON_ERROR_NONE || !$valid) throw new ApiError('invalid_client_data', 400);
         }
         return $env;
     }
@@ -164,7 +169,7 @@ final class Api
         if ($stage === 'init') {
             $id = $input->generation ?? null;
             if (!is_string($id) || preg_match('/\A[0-9a-f]{16}\z/', $id) !== 1) throw new ApiError('generation_expired', 409);
-            $row = $this->row('SELECT private_key FROM js_transport_keys_v6 WHERE generation=?', $id);
+            $row = $this->row('SELECT private_key FROM js_transport_keys_v7 WHERE generation=?', $id);
             if (!$row) throw new ApiError('generation_expired', 409);
             $client = $input->client ?? null;
             $der = is_string($client) && strlen($client) <= 256 ? base64_decode($client, true) : false;
@@ -189,7 +194,7 @@ final class Api
         $ciphertext = is_string($data) && strlen($data) <= 4096 ? base64_decode($data, true) : false;
         if ($iv === false || strlen($iv) !== 12 || base64_encode($iv) !== $requestIv || $ciphertext === false ||
             strlen($ciphertext) <= 16 || base64_encode($ciphertext) !== $data) throw new ApiError('invalid_envelope', 400);
-        $context = "dino-v6|$stage|request|$id|";
+        $context = "dino-v7|$stage|request|$id|";
         $plain = self::crypt($key, $iv, $ciphertext, $context, true, $id, 1);
         if ($id !== '' && $plain !== false) {
             $plain = self::crypt($key, substr($plain, 0, 12), substr($plain, 12), $context, true, $id, 0);
@@ -199,7 +204,7 @@ final class Api
         if ($stage === 'init') $request->generation = $id;
         $this->wrap = static function (array $body) use ($key, $stage, $id, $requestIv): array {
             $iv = random_bytes(12);
-            $context = "dino-v6|$stage|response|$id|$requestIv";
+            $context = "dino-v7|$stage|response|$id|$requestIv";
             $clear = json_encode($body, JSON_THROW_ON_ERROR);
             if ($id !== '') {
                 $inner = random_bytes(12);
@@ -211,32 +216,30 @@ final class Api
             if ($binary === false) throw new RuntimeException('Could not encrypt response.');
             return ['v' => self::VERSION, 'iv' => base64_encode($iv), 'data' => base64_encode($binary)];
         };
-        return [$id, $request];
+        return [$id, $request, $key];
     }
 
     public function verifyWork(array $gate, mixed $nonce): bool
     {
         if (!is_string($nonce) || preg_match('/\A(?:0|[1-9][0-9]{0,9})\z/', $nonce) !== 1 ||
             (strlen($nonce) === 10 && strcmp($nonce, '4294967295') > 0)) return false;
-        $command = [getenv('DINO_NODE') ?: 'node', dirname(__DIR__, 2) . '/web/hashwx.cjs',
-            $gate['salt'], $nonce, (string)(10000 << ((int)$gate['difficulty'] - 10))];
-        if (!function_exists('proc_open')) throw new ApiError('unavailable', 503);
-        $process = @proc_open($command, [], $pipes, null, null, ['bypass_shell' => true]);
-        if (!is_resource($process)) throw new ApiError('unavailable', 503);
-        $deadline = microtime(true) + 5;
-        do {
-            $status = proc_get_status($process);
-            if (!$status['running']) break;
-            if (microtime(true) >= $deadline) {
-                proc_terminate($process);
-                proc_close($process);
-                throw new ApiError('unavailable', 503);
-            }
-            usleep(10000);
-        } while (true);
-        proc_close($process);
-        if (!in_array($status['exitcode'], [0, 1], true)) throw new ApiError('unavailable', 503);
-        return $status['exitcode'] === 0;
+        [$status, $wire] = self::powRequest('verify', ['salt' => $gate['salt'], 'nonce' => $nonce,
+            'work' => 10000 << ((int)$gate['difficulty'] - 10)]);
+        $result = $status === 200 ? json_decode($wire, true) : null;
+        if (!is_bool($result['valid'] ?? null)) throw new ApiError('unavailable', 503);
+        return $result['valid'];
+    }
+
+    public static function powRequest(string $path, array $query): array
+    {
+        $port = (int)(getenv('DINO_POW_PORT') ?: 8787);
+        $url = "http://127.0.0.1:$port/$path?" . http_build_query($query);
+        $context = stream_context_create(['http' => ['timeout' => 5, 'ignore_errors' => true, 'follow_location' => 0]]);
+        $wire = @file_get_contents($url, false, $context, 0, 400000);
+        if ($wire === false || !preg_match('/^HTTP\/1\.[01] (\d{3}) /', $http_response_header[0] ?? '', $match)) {
+            throw new ApiError('unavailable', 503);
+        }
+        return [(int)$match[1], $wire];
     }
 
     public function recordReputation(array $gate, int $amount): void
@@ -251,29 +254,30 @@ final class Api
         if (!$gate) throw new ApiError('challenge_unavailable', 409);
         if (!is_string($request->mark ?? null) || !hash_equals($gate['mark'], $request->mark)) {
             $this->recordReputation($gate, 2);
-            throw new ApiError('invalid_handshake', 400);
+            throw new ApiError('invalid_session_proof', 400);
         }
         return $gate;
     }
 
-    public function handshake(string $id, string $key, object $request, int $weight, int $limit): array
+    public function issueGate(string $id, object $env, int $limit): array
     {
+        $wasm = $env->wasm;
+        if (!$wasm && !$this->row('SELECT sha256_compat FROM pow_compatibility WHERE id=1')['sha256_compat']) {
+            throw new ApiError('browser_update_required', 403);
+        }
         if ($this->row('SELECT id FROM hashwx_gates WHERE id=? AND expires>?', $id, $this->now)) {
             throw new ApiError('challenge_unavailable', 409);
         }
-        $fingerprint = $request->fingerprint;
+        $parts = array_map(static fn($name) => $env->$name, self::protocol()['fingerprint_fields']);
+        $fingerprint = hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR));
+        $weight = 1 + 3 * (int)$env->webdriver + (int)(!$env->storage && !$env->worker) + (int)(!$env->canvas && !$env->webgl);
         $this->limit('fp|' . $fingerprint, $limit, $weight);
         $source = hash('sha256', $this->secret . '|reputation|source|' . $this->ip);
         $device = hash('sha256', $this->secret . '|reputation|device|' . $fingerprint);
-        $proof = hash_hmac('sha256', 'dino-honey|' . $id, $key);
-        if (($request->website ?? null) !== '' || !is_string($request->proof ?? null) || !hash_equals($proof, $request->proof)) {
-            $this->recordReputation(compact('source', 'device'), 3);
-            throw new ApiError('invalid_handshake', 400);
-        }
         $score = (int)$this->row('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', $source, $device, $this->now)['total'];
-        $difficulty = min(14, 10 + intdiv($score, 4) + (int)($weight >= 4));
+        $difficulty = min(14, max($wasm ? 10 : 12, 10 + intdiv($score, 4) + (int)($weight >= 4)));
         $mark = bin2hex(random_bytes(16));
-        $salt = bin2hex(random_bytes(32));
+        $salt = ($wasm ? '' : 's') . bin2hex(random_bytes(32));
         $changed = $this->statement('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING',
             $id, $mark, $salt, $difficulty, $source, $device, $id, $this->now)->rowCount();
         if (!$changed) throw new ApiError('challenge_unavailable', 409);
@@ -308,14 +312,14 @@ final class Api
             foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation'] as $table) {
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
-            [$id, $clear] = $api->open($stage, $input);
+            [$id, $clear, $transportKey] = $api->open($stage, $input);
             if ($stage === 'puzzle' || $stage === 'verify') {
                 $mark = is_string($clear->mark ?? null) ? $clear->mark : '';
                 $gate = $api->row('SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?', $id, $mark, $api->now);
                 $source = hash('sha256', $api->secret . '|reputation|source|' . $api->ip);
                 $api->limit('session|' . $id, 12, $gate && !hash_equals($gate['source'], $source) ? 3 : 1);
             }
-            $result = $handler($api, $clear, $id);
+            $result = $handler($api, $clear, $id, $transportKey);
         } catch (ApiError $error) {
             $status = $error->getCode();
             if ($error->retry > 0) header('Retry-After: ' . $error->retry);

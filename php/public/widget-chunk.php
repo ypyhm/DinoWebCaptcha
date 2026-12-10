@@ -13,32 +13,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !is_string($path) ||
     return;
 }
 try {
-    new Api();
-    $command = [getenv('DINO_NODE') ?: 'node', dirname(__DIR__, 2) . '/web/delivery.cjs', Api::databasePath(),
-        $ids[1], $_SERVER['HTTP_X_DINO_SALT'] ?? '', $_SERVER['HTTP_X_DINO_NONCE'] ?? ''];
-    $process = proc_open($command, [1 => ['pipe', 'w']], $pipes, null, null, ['bypass_shell' => true]);
-    if (!is_resource($process)) throw new RuntimeException();
-    try {
-        stream_set_blocking($pipes[1], false);
-        $wire = '';
-        $deadline = microtime(true) + 8;
-        do {
-            $wire .= stream_get_contents($pipes[1], 400000 - strlen($wire));
-            if (feof($pipes[1])) break;
-            if (microtime(true) >= $deadline || strlen($wire) >= 400000) {
-                proc_terminate($process);
-                throw new RuntimeException();
-            }
-            usleep(10000);
-        } while (true);
-    } finally {
-        fclose($pipes[1]);
-        $exit = proc_close($process);
-    }
-    if ($exit !== 0) throw new RuntimeException();
-    $result = json_decode($wire, true, flags: JSON_THROW_ON_ERROR);
-    http_response_code($result['status']);
-    echo json_encode($result['body'], JSON_THROW_ON_ERROR);
+    [$status, $body] = Api::powRequest('bundle', ['generation' => $ids[1],
+        'salt' => $_SERVER['HTTP_X_DINO_SALT'] ?? '', 'nonce' => $_SERVER['HTTP_X_DINO_NONCE'] ?? '',
+        'algorithm' => $_SERVER['HTTP_X_DINO_POW'] ?? '']);
+    http_response_code($status);
+    echo $body;
 } catch (Throwable $error) {
     http_response_code(503);
     echo '{"error":"unavailable"}';

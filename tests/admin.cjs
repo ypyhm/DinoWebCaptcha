@@ -31,8 +31,11 @@ async function verify() {
         const call = (path, method, body) => fetch(base + path, {method, body, headers: {Authorization: 'Bearer ' + secret}});
         assert.equal((await fetch(base + '/settings')).status, 401);
         assert.equal((await call('/settings', 'POST', JSON.stringify({ipnet_enabled: 1}))).status, 400);
+        assert.equal((await call('/settings', 'POST', JSON.stringify({chunk_count: 2}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,
-            obfuscation: 'light', outside_limit: 7, scatter: 4}))).status, 200);
+            obfuscation: 'light', outside_limit: 7, scatter: 4, chunk_count: 3, self_defending: 1, string_calls: 0}))).status, 200);
+        const {settings: saved} = await (await call('/settings', 'GET')).json();
+        assert.deepEqual([saved.chunk_count, saved.self_defending, saved.string_calls], [3, 1, 0]);
         const settings = db.prepare('SELECT * FROM runtime_policy').get();
         assert.equal(settings.lifetime, 900);
         assert.equal(settings.outside_limit, 7);

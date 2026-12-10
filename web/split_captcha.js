@@ -98,14 +98,24 @@ function shuffle(list) {
     }
 }
 
-function build({sources, keys, light = false}) {
+function build({sources, keys, light = false, selfDefending = true, stringCalls = true, messageCodec}) {
     const names = Object.keys(keys);
-    if (names.length < 5 || names.length > 8) throw new Error('Expected 5–8 chunks');
+    if (names.length < 3 || names.length > 5) throw new Error('Expected 3–5 chunks');
     const shells = Object.create(null), methods = [];
     for (const [name, source] of Object.entries(sources)) {
         // Compress each complete module before distributing methods across blocks.
         const compactSource = minify(source, {compress: {sequences: false, unused: false}, mangle: false}).code;
-        const result = splitModule(name, renameBindings(compactSource, [], 1));
+        const keep = messageCodec && name === 'widget' ? [
+            'checkMessageFunction', 'deriveMessageKey', 'cryptMessageLayer', 'packMessageLayer', 'messageParity', 'encode'
+        ] : [];
+        let prepared = renameBindings(compactSource, keep, 1);
+        if (keep.length) {
+            // Preserve the exact function source used for the runtime digest.
+            const marker = /\bDINO_MESSAGE_CODEC\b/g;
+            if ((prepared.match(marker) || []).length !== 1) throw new Error('Missing message codec');
+            prepared = prepared.replace(marker, () => messageCodec);
+        }
+        const result = splitModule(name, prepared);
         shells[name] = result.shell;
         methods.push(...result.extracted);
     }
@@ -150,14 +160,15 @@ function build({sources, keys, light = false}) {
                 compact: true, identifierNamesGenerator: 'mangled', renameGlobals: false,
                 reservedNames: ['^dinoMethodGroup$'],
                 stringArray: true, stringArrayThreshold: 0.1, stringArrayEncoding: [],
-                stringArrayCallsTransform: false,
+                stringArrayCallsTransform: stringCalls,
+                stringArrayCallsTransformThreshold: 0.5,
                 stringArrayWrappersCount: 1, stringArrayWrappersChainedCalls: false,
                 stringArrayWrappersType: 'function', stringArrayWrappersParametersMaxCount: 2,
                 transformObjectKeys: false, simplify: true,
                 controlFlowFlattening: !light, controlFlowFlatteningThreshold: 0.05,
-                deadCodeInjection: false, selfDefending: false
+                deadCodeInjection: false, selfDefending
             }).getObfuscatedCode();
-            const implementation = minify(transformed, {compress: {passes: 2}}).code;
+            const implementation = selfDefending ? transformed : minify(transformed, {compress: {passes: 2}}).code;
             compiled[module] = '...(()=>{' + implementation + 'return dinoMethodGroup;})()';
         }
         if (!moduleNames.length) throw new Error('Empty random block');
@@ -180,7 +191,7 @@ function build({sources, keys, light = false}) {
             stringArray: true, stringArrayEncoding: [], stringArrayThreshold: 1,
             stringArrayRotate: true, stringArrayShuffle: true, simplify: true,
             controlFlowFlattening: !light, controlFlowFlatteningThreshold: 0.1,
-            deadCodeInjection: false, selfDefending: true, debugProtection: false
+            deadCodeInjection: false, selfDefending, debugProtection: false
         }).getObfuscatedCode();
         const marker = /\bDINO_PART_PAYLOAD\b/g;
         if ((wrapper.match(marker) || []).length !== 1) throw new Error('Invalid registration wrapper');

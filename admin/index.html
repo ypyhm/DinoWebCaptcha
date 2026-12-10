@@ -39,8 +39,12 @@ button:disabled{opacity:.5;cursor:wait}
 <section><h2>运行配置</h2>
 <form id="settings">
 <fieldset><legend>周期和混淆</legend><div class="fields" id="rotation-fields"></div>
-<label>混淆配置 <select id="obfuscation"><option value="original">原版</option><option value="light">轻量</option></select></label></fieldset>
+<label>混淆配置 <select id="obfuscation"><option value="original">原版</option><option value="light">轻量</option></select></label>
+<label>分块数量 <select id="chunk_count"><option value="0">随机 3–5 块</option><option>3</option><option>4</option><option>5</option></select></label>
+<label><input type="checkbox" id="self_defending">开启自守护</label>
+<label><input type="checkbox" id="string_calls">字符串调用转换（函数法）</label></fieldset>
 <fieldset><legend>风控与题图</legend><div class="fields" id="risk-fields"></div>
+<label><input type="checkbox" id="sha256_compat">允许无 WebAssembly 浏览器使用 SHA-256</label>
 <label><input type="checkbox" id="ipnet_enabled">启用 IPNet 免费地区查询</label>
 <label><input type="checkbox" id="noncommercial">确认仅用于非商用，并允许发送访客公网 IP</label></fieldset>
 <button>保存配置</button>

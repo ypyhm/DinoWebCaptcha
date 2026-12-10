@@ -7,10 +7,50 @@
     const defaultBase = new URL('.', runtime.script);
     const encode = value => new TextEncoder().encode(value);
     const from64 = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
+    const messageCodec = /* generation message codec */ null;
+
+    function checkMessageFunction(fn, expected) {
+        return async (...args) => {
+            const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', encode(Function.prototype.toString.call(fn))));
+            const actual = Array.from(hash, value => value.toString(16).padStart(2, '0')).join('');
+            if (actual !== expected) throw new Error('验证资源完整性校验失败，请刷新页面');
+            return fn(...args);
+        };
+    }
+
+    async function deriveMessageKey(secret, hash, data) {
+        const hmac = await crypto.subtle.importKey('raw', secret, {name: 'HMAC', hash}, false, ['sign']);
+        return crypto.subtle.sign('HMAC', hmac, data);
+    }
+
+    async function cryptMessageLayer(operation, bytes, iv, additionalData, derive, length) {
+        const material = await derive();
+        const key = await crypto.subtle.importKey('raw', material.slice(0, length), 'AES-GCM', false, [operation]);
+        return new Uint8Array(await crypto.subtle[operation]({name: 'AES-GCM', iv, additionalData}, key, bytes));
+    }
+
+    function packMessageLayer(iv, bytes) {
+        const packed = new Uint8Array(iv.length + bytes.length);
+        packed.set(iv);
+        packed.set(bytes, iv.length);
+        return packed;
+    }
+
+    function messageParity(bytes, inverse) {
+        const out = new Uint8Array(bytes.length);
+        const half = Math.ceil(bytes.length / 2);
+        for (let i = 0; i < bytes.length; i++) {
+            const j = (i >> 1) + (i % 2) * half;
+            out[inverse ? i : j] = bytes[inverse ? j : i];
+        }
+        return out;
+    }
+
     const messages = {
         incorrect_answer: '答案有误，请换题',
-        invalid_handshake: '安全握手失败，请重试',
+        invalid_session_proof: '验证会话已失效，请换题',
         invalid_proof: '工作量校验失败，请重试',
+        browser_update_required: '请更新浏览器',
         challenge_unavailable: '题目已过期，请换题',
         generation_expired: '验证资源已换代，请刷新页面',
         rate_limited: '请求过于频繁，请稍后再试',
@@ -26,14 +66,13 @@
         async __MN_readClient__(probes) {
             const canvas = document.createElement('canvas');
             const context = canvas.getContext('2d');
-            let gl = null;
             const checks = {
                 canvas: () => Boolean(context),
                 pointer: () => 'PointerEvent' in window,
                 touch: () => navigator.maxTouchPoints > 0,
                 wasm: () => 'WebAssembly' in window,
                 webdriver: () => navigator.webdriver === true,
-                webgl: () => Boolean(gl = document.createElement('canvas').getContext('webgl')),
+                webgl: () => Boolean(document.createElement('canvas').getContext('webgl')),
                 audio: () => Boolean(window.OfflineAudioContext || window.webkitOfflineAudioContext),
                 storage: () => { try { return Boolean(window.localStorage); } catch { return false; } },
                 worker: () => 'Worker' in window,
@@ -51,28 +90,6 @@
             const environment = Object.fromEntries(probes.map(name => {
                 try { return [name, checks[name]()]; } catch { return [name, false]; }
             }));
-            let drawing = '';
-            let typography = [];
-            let graphics = null;
-            if (context) {
-                try {
-                    context.font = '18px sans-serif';
-                    context.fillStyle = '#128a90';
-                    context.fillText('DinoCaptcha 渲染', 3, 24);
-                    drawing = canvas.toDataURL();
-                    typography = ['serif', 'sans-serif', 'monospace'].map(family => {
-                        context.font = '16px ' + family;
-                        return context.measureText('DinoCaptcha 渲染 0123').width;
-                    });
-                } catch { /* Browsers may disable readback. */ }
-            }
-            if (gl) {
-                try {
-                    graphics = [gl.getParameter(gl.VERSION), gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
-                        gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_VERTEX_ATTRIBS)];
-                    gl.getExtension('WEBGL_lose_context')?.loseContext();
-                } catch { /* WebGL information is optional. */ }
-            }
             let versions = null;
             try {
                 if (navigator.userAgentData?.getHighEntropyValues) {
@@ -85,82 +102,30 @@
                     } finally { clearTimeout(timeout); }
                 }
             } catch { /* Client hints are optional. */ }
-            const sample = JSON.stringify([drawing, typography, graphics, navigator.platform, navigator.userAgent,
-                versions?.platformVersion ?? null, versions?.fullVersionList ?? null,
-                navigator.deviceMemory ?? null, screen.width, screen.height, screen.colorDepth, devicePixelRatio,
-                navigator.language, navigator.languages, navigator.maxTouchPoints, navigator.hardwareConcurrency,
-                Intl.DateTimeFormat().resolvedOptions().timeZone, new Date().getTimezoneOffset(),
-                typeof VideoDecoder, typeof WebGL2RenderingContext, typeof WebAssembly.Tag,
-                typeof Intl.Segmenter, typeof navigator.pdfViewerEnabled === 'boolean' ? navigator.pdfViewerEnabled : null]);
-            const hash = await crypto.subtle.digest('SHA-256', encode(sample));
-            const fingerprint = Array.from(new Uint8Array(hash), octet => octet.toString(16).padStart(2, '0')).join('');
-            return {environment, fingerprint};
-        },
-
-        async __MN_layer__(operation, secret, layer, context, iv, bytes) {
-            const [profile, hash, length, parity, config] = DINO_MESSAGE_LAYERS[layer];
-            context += '|' + layer + '|' + profile + '|' + config;
-            const aad = encode(context);
-            const configHash = ['SHA-256', 'SHA-384', 'SHA-512'][config % 3];
-            const derive = async (key, digest, data) => {
-                const hmac = await crypto.subtle.importKey('raw', key, {name: 'HMAC', hash: digest}, false, ['sign']);
-                return crypto.subtle.sign('HMAC', hmac, data);
+            return {...environment,
+                fp_platform: navigator.userAgentData?.platform || navigator.platform || null,
+                fp_browser: versions?.fullVersionList?.map(item => item.brand + ' ' + item.version).join(', ') ||
+                    navigator.userAgent.match(/(?:Edg|Chrome|Firefox|Version)\/[\d.]+/)?.[0] || null,
+                fp_system: versions?.platformVersion || navigator.userAgent.match(/(?:Windows NT|Android|Mac OS X|CPU (?:iPhone )?OS) [\d._]+/)?.[0] || null,
+                fp_cores: navigator.hardwareConcurrency || null,
+                fp_memory: navigator.deviceMemory ?? null,
+                fp_resolution: [screen.width, screen.height, screen.colorDepth],
+                fp_locale: navigator.language || null
             };
-            const root = await derive(secret, configHash, encode('suite|' + profile + '|' + context));
-            const material = await derive(config < 3 ? root : await derive(root, configHash, encode('expand|' + context)), hash, aad);
-            const key = await crypto.subtle.importKey('raw', material.slice(0, length), 'AES-GCM', false, [operation]);
-            const alg = {name: 'AES-GCM', iv, additionalData: aad};
-            if (operation === 'encrypt') {
-                const sealed = new Uint8Array(await crypto.subtle.encrypt(alg, key, bytes));
-                return parity ? this.__MN_parity__(sealed, false) : sealed;
-            }
-            return new Uint8Array(await crypto.subtle.decrypt(alg, key, parity ? this.__MN_parity__(bytes, true) : bytes));
-        },
-
-        __MN_parity__(bytes, inverse) {
-            const out = new Uint8Array(bytes.length);
-            const half = Math.ceil(bytes.length / 2);
-            for (let i = 0; i < bytes.length; i++) {
-                const j = (i >> 1) + (i % 2) * half;
-                out[inverse ? i : j] = bytes[inverse ? j : i];
-            }
-            return out;
         },
 
         async __MN_sealRequest__(stage, body, session) {
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const innerIv = crypto.getRandomValues(new Uint8Array(12));
-            const aad = `dino-v6|${stage}|request|${session.id}|`;
-            const inner = await this.__MN_layer__('encrypt', session.key, 0, aad, innerIv, encode(JSON.stringify(body)));
-            const packed = new Uint8Array(12 + inner.length);
-            packed.set(innerIv);
-            packed.set(inner, 12);
-            const data = await this.__MN_layer__('encrypt', session.key, 1, aad, iv, packed);
-            return {v: 6, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
+            const aad = `dino-v7|${stage}|request|${session.id}|`;
+            const data = await messageCodec.seal(session.key, aad, iv, innerIv, encode(JSON.stringify(body)));
+            return {v: 7, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
         },
 
         async __MN_openResponse__(stage, session, requestIv, envelope) {
-            const aad = `dino-v6|${stage}|response|${session.id}|${requestIv}`;
-            const packed = await this.__MN_layer__('decrypt', session.key, 1, aad, from64(envelope.iv), from64(envelope.data));
-            const plaintext = await this.__MN_layer__('decrypt', session.key, 0, aad, packed.subarray(0, 12), packed.subarray(12));
+            const aad = `dino-v7|${stage}|response|${session.id}|${requestIv}`;
+            const plaintext = await messageCodec.open(session.key, aad, from64(envelope.iv), from64(envelope.data));
             return JSON.parse(new TextDecoder().decode(plaintext));
-        },
-
-        async __MN_handshake__(base, session, client, website, signal) {
-            const key = await crypto.subtle.importKey('raw', session.key, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
-            const digest = await crypto.subtle.sign('HMAC', key, encode('dino-honey|' + session.id));
-            const proof = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-            const items = {...client.environment, fingerprint: client.fingerprint};
-            const entries = await Promise.all(Object.entries(items).map(async ([name, value]) => {
-                const iv = crypto.getRandomValues(new Uint8Array(12));
-                const aad = 'dino-v6|environment|' + session.id + '|' + name;
-                const bytes = await this.__MN_layer__('encrypt', session.key, 0, aad, iv, encode(JSON.stringify(value)));
-                const packet = new Uint8Array(12 + bytes.length);
-                packet.set(iv);
-                packet.set(bytes, 12);
-                return [name, this.__MN_to64__(packet)];
-            }));
-            return this.__MN_post__(base, 'puzzle', {items: Object.fromEntries(entries), phase: 'honey', proof, website}, signal, session);
         },
 
         async __MN_init__(base, mode, signal) {
@@ -169,7 +134,15 @@
             const local = await crypto.subtle.generateKey(algorithm, false, ['deriveBits']);
             const key = await crypto.subtle.deriveBits({...algorithm, public: peer}, local.privateKey, 256);
             const client = this.__MN_to64__(await crypto.subtle.exportKey('spki', local.publicKey));
-            return this.__MN_post__(base, 'init', {mode}, signal, {id: runtime.generation, key, client});
+            const items = await this.__MN_readClient__(DINO_ENVIRONMENT_PROBES);
+            items.wasm = items.wasm && !runtime.sha256Pow && await canUseHashwx(base, signal);
+            const entries = await Promise.all(Object.entries(items).map(async ([name, value]) => {
+                const iv = crypto.getRandomValues(new Uint8Array(12));
+                const aad = 'dino-v7|environment|' + runtime.generation + '|' + name;
+                const bytes = await messageCodec.sealItem(key, aad, iv, encode(JSON.stringify(value)));
+                return [name, this.__MN_to64__(packMessageLayer(iv, bytes))];
+            }));
+            return this.__MN_post__(base, 'init', {mode, items: Object.fromEntries(entries)}, signal, {id: runtime.generation, key, client});
         },
 
         async __MN_post__(base, stage, body, signal, session) {
@@ -324,14 +297,7 @@
                 controller?.abort();
                 controller = new AbortController();
                 const {signal} = controller;
-                const trap = document.createElement('input');
-                trap.type = 'text';
-                trap.name = 'website';
-                trap.autocomplete = 'off';
-                trap.tabIndex = -1;
-                trap.setAttribute('aria-hidden', 'true');
-                trap.style.cssText = 'position:absolute;left:-10000px;width:1px;height:1px;pointer-events:none';
-                panel.replaceChildren(status, trap);
+                panel.replaceChildren(status);
                 status.textContent = '正在加载题面…';
                 function error(message) {
                     if (signal.aborted) return;
@@ -343,17 +309,14 @@
                     const init = await methods.__MN_init__(url, mode, signal);
                     const key = from64(init.key);
                     const session = {id: init.id, key};
-                    const client = await methods.__MN_readClient__(init.probes);
-                    const gate = await methods.__MN_handshake__(url, session, client, trap.value, signal);
-                    trap.remove();
                     status.textContent = '正在检查验证请求…';
-                    const nonce = await solveHashwx(url, gate, signal);
-                    const board = await methods.__MN_post__(url, 'puzzle', {mark: gate.mark, nonce}, signal, session);
+                    const nonce = await solveHashwx(url, init, signal);
+                    const board = await methods.__MN_post__(url, 'puzzle', {mark: init.mark, nonce}, signal, session);
                     if (signal.aborted) return;
                     async function submit(answer) {
                         status.textContent = '正在验证…';
                         try {
-                            const {token} = await methods.__MN_post__(url, 'verify', {answer, mark: gate.mark}, signal, session);
+                            const {token} = await methods.__MN_post__(url, 'verify', {answer, mark: init.mark}, signal, session);
                             if (signal.aborted) return;
                             status.textContent = '验证成功';
                             panel.replaceChildren(status);

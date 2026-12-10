@@ -16,10 +16,11 @@ db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
 db.exec(readFileSync(join(__dirname, '../shared/schema.sql'), 'utf8'));
 const current = db.prepare(`
     SELECT g.*, EXISTS(SELECT 1 FROM js_chunks c WHERE c.generation=g.id) AS split,
-           EXISTS(SELECT 1 FROM widget_protected_generations_v6 k WHERE k.generation=g.id) AS secured
+           EXISTS(SELECT 1 FROM widget_protected_generations_v7_split k WHERE k.generation=g.id) AS secured
     FROM js_generations g WHERE g.retired IS NULL
 `);
 const readPolicy = db.prepare('SELECT * FROM runtime_policy');
+const readChunks = db.prepare('SELECT * FROM chunk_build_settings WHERE id=1');
 const now = () => Math.floor(Date.now() / 1000);
 const due = (row, policy) => !row?.split || !row.secured || now() >= row.created + policy.lifetime - policy.lead ||
     row.successes >= policy.successes || policy.rotation_request !== policy.rotation_applied;
@@ -34,23 +35,25 @@ function rotate() {
         const policy = readPolicy.get();
         if (!due(current.get(), policy)) return;
         const id = randomBytes(8).toString('hex');
-        const {output, chunks, privateKey} = require('./build.cjs').buildWidget(id, policy.obfuscation);
+        const {output, chunks, privateKey} = require('./build.cjs').buildWidget(id, policy.obfuscation, readChunks.get());
         db.exec('BEGIN IMMEDIATE');
         try {
             const time = now();
             const lease = db.prepare('SELECT owner FROM js_build_lock WHERE id=1').get();
             const latest = readPolicy.get();
-            if (lease?.owner === owner && latest.obfuscation === policy.obfuscation && due(current.get(), latest)) {
+            if (lease?.owner === owner && latest.rotation_request === policy.rotation_request && due(current.get(), latest)) {
                 db.prepare('UPDATE js_generations SET retired=max(created+?,?) WHERE retired IS NULL').run(latest.lifetime, time + latest.grace);
                 db.prepare('INSERT INTO js_generations(id,created,widget) VALUES(?,?,?)').run(id, time, output);
-                db.prepare('INSERT INTO js_transport_keys_v6 VALUES(?,?)').run(id, privateKey);
-                db.prepare('INSERT INTO widget_protected_generations_v6 VALUES(?)').run(id);
+                db.prepare('INSERT INTO js_transport_keys_v7 VALUES(?,?)').run(id, privateKey);
+                db.prepare('INSERT INTO widget_protected_generations_v7 VALUES(?)').run(id);
+                db.prepare('INSERT INTO widget_protected_generations_v7_split VALUES(?)').run(id);
                 const storeChunk = db.prepare('INSERT INTO js_chunks(generation,id,source) VALUES(?,?,?)');
                 for (const [name, source] of Object.entries(chunks)) storeChunk.run(id, name, source);
                 db.prepare('UPDATE configuration SET rotation_applied=? WHERE id=1').run(policy.rotation_request);
                 db.prepare('DELETE FROM js_generations WHERE retired<=?').run(time - 180);
-                db.exec('DELETE FROM js_transport_keys_v6 WHERE generation NOT IN (SELECT id FROM js_generations)');
-                db.exec('DELETE FROM widget_protected_generations_v6 WHERE generation NOT IN (SELECT id FROM js_generations)');
+                db.exec('DELETE FROM js_transport_keys_v7 WHERE generation NOT IN (SELECT id FROM js_generations)');
+                db.exec('DELETE FROM widget_protected_generations_v7 WHERE generation NOT IN (SELECT id FROM js_generations)');
+                db.exec('DELETE FROM widget_protected_generations_v7_split WHERE generation NOT IN (SELECT id FROM js_generations)');
                 db.exec('DELETE FROM js_chunks WHERE generation NOT IN (SELECT id FROM js_generations)');
             }
             db.exec('COMMIT');
