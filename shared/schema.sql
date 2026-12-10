@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS js_generations (
   successes INTEGER NOT NULL DEFAULT 0,
   widget TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS js_transport_keys_v7 (
+CREATE TABLE IF NOT EXISTS js_transport_keys_v8 (
   generation TEXT PRIMARY KEY, private_key TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS js_active_generation ON js_generations((1)) WHERE retired IS NULL;
@@ -77,20 +77,65 @@ CREATE TABLE IF NOT EXISTS widget_delivery (
   salt TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS widget_delivery_expiry ON widget_delivery(expires);
-CREATE TABLE IF NOT EXISTS widget_protected_generations_v7_split (generation TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS widget_protected_generations_v7 (generation TEXT PRIMARY KEY);
-CREATE VIEW IF NOT EXISTS current_widget_v7_split AS
+CREATE TABLE IF NOT EXISTS widget_protected_generations_v8_split (generation TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS widget_protected_generations_v8 (generation TEXT PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS current_widget_v8_split AS
  SELECT g.widget FROM js_generations g CROSS JOIN runtime_policy p
  WHERE g.retired IS NULL AND g.created+p.lifetime-p.lead>CAST(strftime('%s','now') AS INTEGER)
    AND g.successes<p.successes AND p.rotation_request=p.rotation_applied
-   AND EXISTS (SELECT 1 FROM widget_protected_generations_v7_split k WHERE k.generation=g.id)
+   AND EXISTS (SELECT 1 FROM widget_protected_generations_v8_split k WHERE k.generation=g.id)
    AND EXISTS (SELECT 1 FROM js_chunks c WHERE c.generation=g.id);
-CREATE VIEW IF NOT EXISTS protected_widget_chunks_v7 AS
+CREATE VIEW IF NOT EXISTS protected_widget_chunks_v8 AS
  SELECT c.generation,c.id,c.source FROM js_chunks c
- JOIN js_generations g ON g.id=c.generation JOIN widget_protected_generations_v7 k ON k.generation=g.id CROSS JOIN runtime_policy
+ JOIN js_generations g ON g.id=c.generation JOIN widget_protected_generations_v8 k ON k.generation=g.id CROSS JOIN runtime_policy
  WHERE coalesce(g.retired,g.created+lifetime)>CAST(strftime('%s','now') AS INTEGER);
 CREATE TABLE IF NOT EXISTS backgrounds (id INTEGER PRIMARY KEY, rgb BLOB NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ip_regions (
   hash TEXT PRIMARY KEY, pending_ip TEXT, country TEXT, expires INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ip_region_expiry ON ip_regions(expires);
+
+CREATE TABLE IF NOT EXISTS captcha_sites (
+  site_key TEXT PRIMARY KEY, origin TEXT NOT NULL, audience TEXT NOT NULL,
+  purposes TEXT NOT NULL CHECK(json_valid(purposes)),
+  allowed_modes TEXT NOT NULL CHECK(json_valid(allowed_modes))
+) STRICT;
+CREATE TABLE IF NOT EXISTS challenge_scope (
+  id TEXT PRIMARY KEY, site_key TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT NOT NULL,
+  audience TEXT NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS challenge_scope_expiry ON challenge_scope(expires);
+CREATE TABLE IF NOT EXISTS scoped_tokens (
+  hash TEXT PRIMARY KEY, site_key TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT NOT NULL,
+  audience TEXT NOT NULL, mode TEXT NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS scoped_token_expiry ON scoped_tokens(expires);
+CREATE TABLE IF NOT EXISTS request_load (
+  second INTEGER PRIMARY KEY, requests INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS widget_limits (
+  bucket TEXT PRIMARY KEY, expires INTEGER NOT NULL, hits INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS widget_limit_expiry ON widget_limits(expires);
+CREATE VIEW IF NOT EXISTS available_widget_v8 AS
+ SELECT g.widget FROM js_generations g CROSS JOIN runtime_policy p
+ WHERE coalesce(g.retired,g.created+p.lifetime)>CAST(strftime('%s','now') AS INTEGER)
+   AND EXISTS (SELECT 1 FROM widget_protected_generations_v8_split k WHERE k.generation=g.id)
+   AND EXISTS (SELECT 1 FROM js_chunks c WHERE c.generation=g.id)
+ ORDER BY (g.retired IS NULL) DESC,g.created DESC LIMIT 1;
+
+CREATE TABLE IF NOT EXISTS widget_ticket_source (
+  salt TEXT PRIMARY KEY, source TEXT NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS widget_ticket_source_expiry ON widget_ticket_source(expires);
+
+CREATE TABLE IF NOT EXISTS challenge_timing (
+  id TEXT PRIMARY KEY, shown_ms INTEGER NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS challenge_timing_expiry ON challenge_timing(expires);
+CREATE TRIGGER IF NOT EXISTS challenge_timing_v8
+ AFTER UPDATE OF answer ON challenges
+ WHEN OLD.answer IS NULL AND NEW.answer IS NOT NULL
+ BEGIN
+   INSERT OR REPLACE INTO challenge_timing VALUES(NEW.id,CAST((julianday()-2440587.5)*86400000 AS INTEGER),NEW.expires);
+ END;

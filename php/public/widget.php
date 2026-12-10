@@ -10,29 +10,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
     return;
 }
 try {
-    $api = new Api();
-    $ready = $api->row('SELECT widget FROM current_widget_v7_split');
-    if ($ready) {
-        header('Content-Type: text/javascript; charset=utf-8');
-        echo $ready['widget'];
-        return;
-    }
+    [$status,$body] = Api::powRequest('loader',[]);
+    http_response_code($status);
+    header('Content-Type: application/javascript; charset=utf-8');
+    if ($status === 200) echo $body;
 } catch (Throwable $error) {
-    error_log('Widget storage unavailable: ' . get_class($error));
+    http_response_code(503);
 }
-$root = dirname(__DIR__, 2);
-$command = [getenv('DINO_NODE') ?: 'node', $root . '/web/generations.cjs', Api::databasePath()];
-$process = function_exists('proc_open') ? @proc_open($command, [1 => ['pipe', 'w'],
-    2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a']], $pipes) : false;
-if (is_resource($process)) {
-    $body = stream_get_contents($pipes[1], 350000);
-    fclose($pipes[1]);
-    if (proc_close($process) === 0 && $body !== false && $body !== '') {
-        header('Content-Type: text/javascript; charset=utf-8');
-        echo $body;
-        return;
-    }
-}
-http_response_code(503);
-header('Content-Type: application/json; charset=utf-8');
-echo '{"error":"unavailable"}';

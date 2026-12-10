@@ -128,9 +128,9 @@ final class Boards {
     static boolean matches(String mode, String stored, JsonElement answer) {
         if (mode.equals("click")) return new JsonPrimitive(true).equals(answer);
         if (mode.equals("slider") || mode.equals("slider-v2") || mode.equals("curve")) {
-            Long actual = integer(answer);
-            long expected = Long.parseLong(stored);
-            return actual != null && actual >= expected - 5 && actual <= expected + 5;
+            if (answer == null || !answer.isJsonPrimitive() || !answer.getAsJsonPrimitive().isNumber()) return false;
+            double actual = answer.getAsDouble(), expected = Double.parseDouble(stored);
+            return Double.isFinite(actual) && Math.abs(actual - expected) <= 2.5;
         }
         var expected = Server.JSON.fromJson(stored, int[].class);
         if (answer == null || !answer.isJsonArray() || answer.getAsJsonArray().size() != expected.length) return false;

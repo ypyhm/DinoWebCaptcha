@@ -2,9 +2,8 @@ import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellma
 import { readFileSync, mkdirSync } from 'node:fs';
 import widgetDelivery from '../web/delivery.cjs';
 import hashwx from '../web/hashwx.cjs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import sites from '../web/site-policy.cjs';
+import widgetLoader from '../web/loader.cjs';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { resolve, dirname } from 'node:path';
@@ -22,7 +21,6 @@ db.exec(readFileSync(new URL('../shared/schema.sql', import.meta.url), 'utf8'));
 const query = (sql, ...args) => db.prepare(sql).get(...args);
 const run = (sql, ...args) => db.prepare(sql).run(...args);
 const sha = value => createHash('sha256').update(value).digest();
-const widgetPath = fileURLToPath(new URL('../web/generations.cjs', import.meta.url));
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const tokenPattern = /^[a-f0-9]{64}$/;
 function sessionId(data) {
@@ -33,7 +31,7 @@ function bytes(value) {
     if (typeof value !== 'string' || value.length > 4096 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
     return Buffer.from(value, 'base64');
 }
-const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v7|${stage}|${direction}|${id}|${nonce}`);
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v8|${stage}|${direction}|${id}|${nonce}`);
 function parity(data, inverse) {
     const output = Buffer.alloc(data.length);
     const half = Math.ceil(data.length / 2);
@@ -100,7 +98,7 @@ function protectedRequest(stage, input, now, request) {
     if (stage === 'init') {
         const id = input.generation;
         if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) throw fail(409, 'generation_expired');
-        const row = query('SELECT private_key FROM js_transport_keys_v7 WHERE generation=?', id);
+        const row = query('SELECT private_key FROM js_transport_keys_v8 WHERE generation=?', id);
         if (!row) throw fail(409, 'generation_expired');
         let key;
         try {
@@ -125,20 +123,22 @@ function protectedRequest(stage, input, now, request) {
 }
 
 function initialize(data, now, ip, transportKey) {
-    if (!config.modes.includes(data.mode)) throw fail(400, 'invalid_mode');
+    const scope = sites.sitePolicy(db, data, sha(secret + '|reputation|source|' + ip.address).toString('hex'));
     const generation = typeof data.generation === 'string' && /^[a-f0-9]{16}$/.test(data.generation) ?
         query('SELECT id,retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?', data.generation, now) : null;
     if (!generation) throw fail(409, 'generation_expired');
     if (generation.retired !== null) consumeLimit('ip|' + ip.address, now, ip.maximum, ip.retiredWeight);
     const id = generation.id + randomBytes(24).toString('hex');
     const key = randomBytes(32);
-    run('INSERT INTO challenges(id, mode, key, expires) VALUES(?,?,?,?)', id, data.mode, key, now + 180);
+    run('INSERT INTO challenges(id, mode, key, expires) VALUES(?,?,?,?)', id, scope.mode, key, now + 180);
     try {
         const settings = query('SELECT fp_limit FROM runtime_policy');
-        const gate = issueGate(data, transportKey, generation.id, id, ip.address, now, settings.fp_limit);
-        return {id, key: key.toString('base64'), ...gate};
+        run('INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)', id, scope.site_key, scope.purpose, scope.origin, scope.audience, now + 180);
+        const gate = issueGate(data, transportKey, generation.id, id, ip.address, now, settings.fp_limit, scope.pressure);
+        return {id, key: key.toString('base64'), mode: scope.mode, ...gate};
     } catch (error) {
         run('DELETE FROM challenges WHERE id=?', id);
+        run('DELETE FROM challenge_scope WHERE id=?',id);
         throw error;
     }
 }
@@ -156,7 +156,7 @@ function issuePuzzle(data, now, id, ip) {
         recordReputation(gate, 3, now);
         throw fail(400, 'invalid_proof');
     }
-    const rgb = row.mode === 'click' ? null : query('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1')?.rgb;
+    const rgb = query('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1')?.rgb;
     const [board, answer] = makeBoard(row.mode, rgb, settings.scatter);
     const changed = run('UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL', JSON.stringify(answer), id, now);
     if (!changed.changes) throw fail(409, 'challenge_unavailable');
@@ -168,7 +168,7 @@ function validFingerprintValue(value) {
     return scalar(value) || (Array.isArray(value) && value.length <= 8 && value.every(scalar));
 }
 
-function issueGate(data, key, generation, id, address, now, limit) {
+function issueGate(data, key, generation, id, address, now, limit, pressure) {
     const names = [...config.environment_probes, ...config.fingerprint_fields];
     const items = data.items;
     let environment;
@@ -177,7 +177,7 @@ function issueGate(data, key, generation, id, address, now, limit) {
         environment = Object.fromEntries(names.map(name => {
             if (!Object.hasOwn(items, name) || typeof items[name] !== 'string' || items[name].length > 512) throw Error();
             const packet = bytes(items[name]);
-            const context = Buffer.from('dino-v7|environment|' + generation + '|' + name);
+            const context = Buffer.from('dino-v8|environment|' + generation + '|' + name);
             return [name, JSON.parse(layer(key, id, 0, context, packet.subarray(0, 12), packet.subarray(12), true))];
         }));
         if (!config.environment_probes.every(name => typeof environment[name] === 'boolean') ||
@@ -196,7 +196,7 @@ function issueGate(data, key, generation, id, address, now, limit) {
     if (query('SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?', id, now)) throw fail(409, 'challenge_unavailable');
     consumeLimit('fp|' + fingerprint, now, limit, weight);
     const {total} = query('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', source, device, now);
-    const difficulty = Math.min(14, Math.max(environment.wasm ? 10 : 12, 10 + Math.floor(total / 4) + Number(weight >= 4)));
+    const difficulty = Math.min(14, Math.max(environment.wasm ? 10 : 12, 10 + Math.floor(total / 4) + Number(weight >= 4) + pressure));
     const mark = randomBytes(16).toString('hex');
     const salt = (environment.wasm ? '' : 's') + randomBytes(32).toString('hex');
     if (!run('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING', id, mark, salt, difficulty, source, device, id, now).changes) {
@@ -226,7 +226,7 @@ function verify(data, now, id) {
     const token = randomBytes(32).toString('hex');
     db.exec('BEGIN IMMEDIATE');
     try {
-        run('INSERT INTO tokens VALUES(?,?)', sha(token).toString('hex'), now + 120);
+        if (!run('INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', sha(token).toString('hex'), row.mode, now + 120, id, now).changes) throw fail(409,'challenge_unavailable');
         run('UPDATE js_generations SET successes=successes+1 WHERE id=?', id.slice(0, 16));
         recordReputation(gate, -2, now);
         db.exec('COMMIT');
@@ -238,10 +238,11 @@ function verify(data, now, id) {
 }
 function redeem(data, now) {
     if (typeof data.token !== 'string' || !tokenPattern.test(data.token)) throw fail(400, 'invalid_token');
-    if (!query('DELETE FROM tokens WHERE hash=? AND expires>? RETURNING hash', sha(data.token).toString('hex'), now)) {
-        throw fail(400, 'invalid_token');
-    }
-    return {valid: true};
+    const keys = ['mode','origin','audience','purpose','site_key'];
+    if (keys.some(key => data[key] !== undefined && (typeof data[key] !== 'string' || !data[key]))) throw fail(400,'invalid_claims');
+    const scope = query("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", sha(data.token).toString('hex'), now, ...keys.map(key => data[key] ?? ''));
+    if (!scope) throw fail(400,'invalid_token');
+    return {valid:true,...scope};
 }
 const endpoints = new Map([['/api/init', initialize], ['/api/puzzle', issuePuzzle], ['/api/verify', verify], ['/api/token', redeem]]);
 
@@ -292,7 +293,7 @@ const server = createServer(async (request, response) => {
     if (match && request.method === 'GET') {
         try {
             const {status, body} = widgetDelivery.delivery(db, match[1],
-                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '', request.headers['x-dino-pow'] ?? '');
+                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '', request.headers['x-dino-pow'] ?? '', clientRisk(request, Math.floor(Date.now()/1000), false).address);
             return json(response, status, body);
         } catch {
             return json(response, 503, {error: 'unavailable'});
@@ -301,9 +302,7 @@ const server = createServer(async (request, response) => {
     if ((url === '/load.js') && request.method === 'GET') {
         let widget;
         try {
-            widget = query('SELECT widget FROM current_widget_v7_split')?.widget;
-            if (!widget) ({stdout: widget} = await promisify(execFile)(process.env.DINO_NODE || process.execPath, [widgetPath, path],
-                {timeout: 45000, maxBuffer: 350000, encoding: 'buffer'}));
+            widget = await widgetLoader.loadWidget(db, path);
         } catch (error) {
             console.error('Widget generation failed:', error.stderr?.toString().trim() || error.code || error.name);
             return json(response, 503, {error: 'unavailable'});
@@ -340,9 +339,14 @@ const server = createServer(async (request, response) => {
             const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
             consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
         }
-        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope','scoped_tokens','challenge_timing']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
+        if (ip) {
+            run('DELETE FROM request_load WHERE second<=?', now-6);
+            run('INSERT INTO request_load VALUES(?,1) ON CONFLICT(second) DO UPDATE SET requests=requests+1', now);
+        }
+        if (url === '/api/init') secure.data.origin = request.headers.origin || ('http://' + request.headers.host);
         if (url === '/api/puzzle' || url === '/api/verify') {
             const gate = query('SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?', secure.id, typeof secure.data.mark === 'string' ? secure.data.mark : '', now);
             const source = sha(secret + '|reputation|source|' + ip.address).toString('hex');

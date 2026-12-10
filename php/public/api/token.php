@@ -4,9 +4,13 @@ require_once __DIR__ . '/../../src/Api.php';
 
 Api::serve('token', static function (Api $api, object $request): array {
     $token = $request->token ?? null;
-    if (!Api::isId($token) ||
-        !$api->row('DELETE FROM tokens WHERE hash=? AND expires>? RETURNING hash', hash('sha256', $token), $api->now)) {
-        throw new ApiError('invalid_token', 400);
+    if (!Api::isId($token)) throw new ApiError('invalid_token',400);
+    $claims = [];
+    foreach (['mode','origin','audience','purpose','site_key'] as $name) {
+        if (property_exists($request,$name) && (!is_string($request->$name) || $request->$name === '')) throw new ApiError('invalid_claims',400);
+        $claims[] = $request->$name ?? '';
     }
-    return ['valid' => true];
+    $scope = $api->row("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", hash('sha256',$token),$api->now,...$claims);
+    if (!$scope) throw new ApiError('invalid_token',400);
+    return ['valid' => true] + $scope;
 });

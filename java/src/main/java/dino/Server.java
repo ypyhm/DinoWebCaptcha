@@ -22,9 +22,7 @@ import java.security.SecureRandom;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.security.KeyFactory;
 import java.security.interfaces.ECPublicKey;
@@ -74,9 +72,12 @@ public final class Server {
         String schema = Files.readString(root.resolve("shared/schema.sql"));
         try (var connection = connect(); var statement = connection.createStatement()) {
             statement.execute("PRAGMA journal_mode=WAL");
-            for (String query : schema.split(";")) {
+            // SQLite trigger bodies use semicolons inside one statement.
+            String[] parts = schema.split("CREATE TRIGGER ", 2);
+            for (String query : parts[0].split(";")) {
                 if (!query.isBlank()) statement.execute(query);
             }
+            if (parts.length == 2) statement.execute("CREATE TRIGGER " + parts[1]);
         }
     }
 
@@ -189,7 +190,7 @@ public final class Server {
     }
 
     private static String aad(String stage, String direction, String id, String nonce) {
-        return String.join("|", "dino-v7", stage, direction, id, nonce);
+        return String.join("|", "dino-v8", stage, direction, id, nonce);
     }
 
     private static JsonElement parse(byte[] body) throws IOException {
@@ -216,7 +217,7 @@ public final class Server {
         if (stage.equals("init")) {
             id = text(data, "generation");
             if (!GEN.matcher(id).matches()) throw new ApiError(409, "generation_expired");
-            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v7 WHERE generation=?", id);
+            try (var query = prepare(db, "SELECT private_key FROM js_transport_keys_v8 WHERE generation=?", id);
                  var row = query.executeQuery()) {
                 if (!row.next()) throw new ApiError(409, "generation_expired");
                 key = bootstrapKey(row.getString(1), text(data, "client"));
@@ -284,8 +285,14 @@ public final class Server {
 
     private Map<String, ?> initialize(Connection db, Envelope envelope, long now, Risk risk) throws Exception {
         var input = envelope.data;
-        String mode = text(input, "mode"), generation = text(input, "generation");
-        if (!protocol.modes.contains(mode)) throw new ApiError(400, "invalid_mode");
+        var selected = new JsonObject();
+        for (String field : List.of("mode","site_key","purpose","origin","allowed_modes")) {
+            if (input.has(field)) selected.add(field,input.get(field));
+        }
+        var got = requestPow("site",Map.of("context",JSON.toJson(selected),"source",digest(secret + "|reputation|source|" + risk.ip)));
+        var scope = JSON.fromJson(new String(got.body(), StandardCharsets.UTF_8),JsonObject.class);
+        if (got.statusCode() != 200) throw new ApiError(got.statusCode(),text(scope,"error"));
+        String mode = text(scope,"mode"), generation = text(input,"generation");
         if (!GEN.matcher(generation).matches()) throw new ApiError(409, "generation_expired");
         boolean retired;
         try (var query = prepare(db, "SELECT retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", generation, now);
@@ -303,13 +310,17 @@ public final class Server {
                 row.next();
                 limit = row.getInt(1);
             }
-            var gate = issueGate(db, envelope, id, now, risk.ip, limit);
+            exec(db,"INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)",id,text(scope,"site_key"),
+                    text(scope,"purpose"),text(scope,"origin"),text(scope,"audience"),now+180);
+            var gate = issueGate(db, envelope, id, now, risk.ip, limit,scope.get("pressure").getAsInt());
             Map<String,Object> response = new LinkedHashMap<>(gate);
+            response.put("mode",mode);
             response.put("id",id);
             response.put("key",b64(key));
             return response;
         } catch (Exception error) {
             exec(db,"DELETE FROM challenges WHERE id=?",id);
+            exec(db,"DELETE FROM challenge_scope WHERE id=?",id);
             throw error;
         }
     }
@@ -346,29 +357,20 @@ public final class Server {
             if (!row.next()) throw new ApiError(409, "challenge_unavailable");
             mode = row.getString(1);
         }
-        int fpLimit, scatter;
-        try (var query = db.prepareStatement("SELECT fp_limit,scatter FROM runtime_policy"); var row = query.executeQuery()) {
-            if (!row.next()) throw new SQLException("Missing runtime settings");
-            fpLimit = row.getInt(1);
-            scatter = row.getInt(2);
-        }
         var gate = requireGate(db, envelope, now);
         String nonce = text(envelope.data, "nonce");
         if (!verifyWork(gate, nonce)) {
             recordReputation(db, gate.source, gate.device, 3, now);
             throw new ApiError(400, "invalid_proof");
         }
-        byte[] background = null;
-        if (!mode.equals("click")) {
-            try (var query = db.prepareStatement("SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1"); var row = query.executeQuery()) {
-                if (row.next()) background = row.getBytes(1);
-            }
-        }
         if (!protocol.modes.contains(mode)) throw new ApiError(409, "challenge_unavailable");
-        var board = boards.make(mode, background, scatter);
+        var prepared = requestPow("board",Map.of("mode",mode));
+        if (prepared.statusCode() != 200) throw new ApiError(503,"unavailable");
+        var board = JSON.fromJson(new String(prepared.body(),StandardCharsets.UTF_8),JsonObject.class);
         if (exec(db, "UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL",
-                JSON.toJson(board.answer()), envelope.id, now) != 1) throw new ApiError(409, "challenge_unavailable");
-        var result = new HashMap<>(board.data());
+                JSON.toJson(board.get("answer")), envelope.id, now) != 1) throw new ApiError(409, "challenge_unavailable");
+        var result = new LinkedHashMap<String,Object>();
+        for (var entry : board.getAsJsonObject("board").entrySet()) result.put(entry.getKey(),entry.getValue());
         result.put("mode", mode);
         return result;
     }
@@ -391,7 +393,7 @@ public final class Server {
         var query = new StringJoiner("&");
         values.forEach((key,value) -> query.add(key + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8)));
         var uri = URI.create("http://127.0.0.1:" + env("DINO_POW_PORT","8787") + "/" + route + "?" + query);
-        return POW_HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build(),HttpResponse.BodyHandlers.ofByteArray());
+        return POW_HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(route.equals("loader") ? 50 : 5)).GET().build(),HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private static boolean validFingerprintPart(JsonElement value) {
@@ -402,7 +404,7 @@ public final class Server {
         return true;
     }
 
-    private Map<String, ?> issueGate(Connection db, Envelope envelope, String id, long now, String ip, int fpLimit) throws Exception {
+    private Map<String, ?> issueGate(Connection db, Envelope envelope, String id, long now, String ip, int fpLimit, int pressure) throws Exception {
         var items = envelope.data.get("items");
         if (items == null || !items.isJsonObject() || items.getAsJsonObject().size() != protocol.environment_probes.size() + protocol.fingerprint_fields.size()) {
             throw new ApiError(400, "invalid_client_data");
@@ -416,7 +418,7 @@ public final class Server {
                 if (value.length() > 512) throw new IllegalArgumentException();
                 byte[] packet = decode(value);
                 if (packet.length <= 28) throw new IllegalArgumentException();
-                String context = "dino-v7|environment|" + envelope.id + "|" + name;
+                String context = "dino-v8|environment|" + envelope.id + "|" + name;
                 byte[] clear = layer(Cipher.DECRYPT_MODE, envelope.key, envelope.id, 0, context,
                         Arrays.copyOfRange(packet, 0, 12), Arrays.copyOfRange(packet, 12, packet.length));
                 var decoded = JsonParser.parseString(new String(clear, StandardCharsets.UTF_8));
@@ -449,7 +451,7 @@ public final class Server {
                 source, device, now); var row = query.executeQuery()) {
             total = row.next() ? row.getInt(1) : 0;
         }
-        int difficulty = Math.min(14, 10 + total / 4 + (weight >= 4 ? 1 : 0));
+        int difficulty = Math.min(14, 10 + total / 4 + (weight >= 4 ? 1 : 0) + pressure);
         boolean wasm = signals.get("wasm").getAsBoolean();
         if (!wasm) difficulty = Math.max(12, difficulty);
         String mark = HEX.formatHex(random(16)), salt = (wasm ? "" : "s") + HEX.formatHex(random(32));
@@ -476,7 +478,7 @@ public final class Server {
         String token = HEX.formatHex(random(32));
         db.setAutoCommit(false);
         try {
-            exec(db, "INSERT INTO tokens VALUES(?,?)", digest(token), now + 120);
+            if (exec(db,"INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",digest(token),mode,now+120,envelope.id,now)!=1) throw new ApiError(409,"challenge_unavailable");
             exec(db, "UPDATE js_generations SET successes=successes+1 WHERE id=?", envelope.id.substring(0, 16));
             recordReputation(db, gate.source, gate.device, -2, now);
             db.commit();
@@ -489,10 +491,22 @@ public final class Server {
 
     private Map<String, ?> redeem(Connection db, Envelope envelope, long now) throws Exception {
         String token = text(envelope.data, "token");
-        if (!ID.matcher(token).matches() || exec(db, "DELETE FROM tokens WHERE hash=? AND expires>?", digest(token), now) != 1) {
-            throw new ApiError(400, "invalid_token");
+        if (!ID.matcher(token).matches()) throw new ApiError(400,"invalid_token");
+        var names = List.of("mode","origin","audience","purpose","site_key");
+        var args = new ArrayList<Object>(List.of(digest(token),now));
+        for (String name : names) {
+            String value = text(envelope.data,name);
+            if (envelope.data.has(name) && value.isEmpty()) throw new ApiError(400,"invalid_claims");
+            args.add(value);
         }
-        return Map.of("valid", true);
+        try (var query = prepare(db,"DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key",args.toArray());
+             var row = query.executeQuery()) {
+            if (!row.next()) throw new ApiError(400,"invalid_token");
+            Map<String,Object> result = new LinkedHashMap<>();
+            result.put("valid",true);
+            for (String name : names) result.put(name,row.getString(name));
+            return result;
+        }
     }
 
     private static String ip(HttpExchange exchange) {
@@ -566,9 +580,18 @@ public final class Server {
                 int stageLimit = stage.equals("init") ? (risk.maximum + 1) / 2 : 24;
                 limit(db, stage + "|" + risk.ip, now, Math.min(risk.maximum, stageLimit), 1);
             }
-            for (String table : List.of("challenges", "tokens", "limits", "hashwx_gates", "reputation")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
+            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope","scoped_tokens","challenge_timing")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
             var request = protect(db, stage, body, now, exchange.getRequestHeaders().getFirst("Authorization"));
             try {
+                if (!stage.equals("token")) {
+                    exec(db,"DELETE FROM request_load WHERE second<=?",now-6);
+                    exec(db,"INSERT INTO request_load VALUES(?,1) ON CONFLICT(second) DO UPDATE SET requests=requests+1",now);
+                }
+                if (stage.equals("init")) {
+                    String origin=exchange.getRequestHeaders().getFirst("Origin");
+                    if (origin==null) origin="http://"+exchange.getRequestHeaders().getFirst("Host");
+                    request.data.addProperty("origin",origin);
+                }
                 if (stage.equals("puzzle") || stage.equals("verify")) {
                     int weight = 1;
                     try (var query = prepare(db, "SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?",
@@ -591,24 +614,11 @@ public final class Server {
         }
     }
 
-    private byte[] widget() throws Exception {
-        try (var db = connect(); var query = db.prepareStatement("SELECT widget FROM current_widget_v7_split"); var row = query.executeQuery()) {
-            if (row.next()) return utf8(row.getString(1));
-        }
-        var process = new ProcessBuilder(env("DINO_NODE", "node"), root.resolve("web/generations.cjs").toString(), database.toString())
-                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
-        var output = CompletableFuture.supplyAsync(() -> {
-            try (var stream = process.getInputStream()) { return stream.readNBytes(350000); }
-            catch (IOException error) { throw new java.io.UncheckedIOException(error); }
-        });
-        try {
-            byte[] data = output.get(45, TimeUnit.SECONDS);
-            if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0 || data.length == 0 || data.length >= 350000)
-                throw new IOException("Widget generation unavailable");
-            return data;
-        } finally {
-            if (process.isAlive()) process.destroyForcibly();
-        }
+    private static String resourceAddress(HttpExchange exchange) {
+        String ip = exchange.getRemoteAddress().getAddress().getHostAddress();
+        String forwarded = exchange.getRequestHeaders().getFirst("X-Real-IP");
+        if (ip.equals(System.getenv("DINO_TRUSTED_PROXY")) && forwarded != null && forwarded.matches("[0-9a-fA-F:.]{2,45}")) return forwarded;
+        return ip;
     }
 
     private void handle(HttpExchange exchange) throws IOException {
@@ -619,7 +629,8 @@ public final class Server {
             Result result;
             try {
                 if ((path.equals("/load.js")) && exchange.getRequestMethod().equals("GET")) {
-                    send(exchange, 200, "text/javascript", widget());
+                    var loader = requestPow("loader",Map.of());
+                    send(exchange, loader.statusCode(), "text/javascript", loader.body());
                     return;
                 }
                 if (path.equals("/hashwx.wasm") && exchange.getRequestMethod().equals("GET")) {
@@ -630,7 +641,7 @@ public final class Server {
                 if (chunk.matches() && exchange.getRequestMethod().equals("GET")) {
                     String salt = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Salt"), "");
                     String nonce = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Nonce"), "");
-                    var delivery = requestPow("bundle", Map.of("generation",chunk.group(1),"salt",salt,"nonce",nonce,
+                    var delivery = requestPow("bundle", Map.of("generation",chunk.group(1),"salt",salt,"nonce",nonce,"ip",resourceAddress(exchange),
                             "algorithm",Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Pow"),"")));
                     send(exchange, delivery.statusCode(), "application/json", delivery.body());
                     return;

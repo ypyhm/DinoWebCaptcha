@@ -2,7 +2,10 @@ import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
 
-const glyphs = JSON.parse(readFileSync(new URL('../shared/glyphs.json', import.meta.url)));
+const glyphs = JSON.parse(readFileSync(process.env.DINO_GLYPHS || new URL('../shared/glyphs.json', import.meta.url), 'utf8'));
+const glyphNames = Object.keys(glyphs).filter(name => [...name].length === 1 && Array.isArray(glyphs[name]) &&
+    glyphs[name].length === 7 && glyphs[name].every(row => /^[01]{7}$/.test(row)));
+if (glyphNames.length < 8) throw new Error('DINO_GLYPHS must contain at least eight valid glyphs');
 const masks = JSON.parse(readFileSync(new URL('../shared/slider-masks.json', import.meta.url)));
 const iconNames = JSON.parse(readFileSync(new URL('../shared/icon-names.json', import.meta.url)));
 const sliderMasks = Object.values(masks);
@@ -36,8 +39,15 @@ function png(width, height, pixel, alpha = false) {
     ]).toString('base64');
 }
 
+function curveAt(points, u, bend) {
+    const index = Math.min(2, Math.floor(u * 3));
+    const t = u * 3 - index;
+    const smooth = t * t * (3 - 2 * t);
+    return 75 + bend * (points[index] + (points[index + 1] - points[index]) * smooth);
+}
+
 export function makeBoard(mode, rgb, scatter = 0) {
-    if (mode === 'click') return [{}, true];
+    if (!['slider','slider-v2','curve','text','icon'].includes(mode)) throw new Error('Unsupported mode');
     const a = randomInt(100);
     const b = randomInt(100);
     function original(x, y) {
@@ -56,16 +66,24 @@ export function makeBoard(mode, rgb, scatter = 0) {
         return original(sx, sy);
     }
     if (mode === 'slider' || mode === 'slider-v2') {
-        const x = randomInt(58, 256);
+        const x = randomInt(232, 1001) / 4;
         const bend = mode === 'slider-v2' ? randomInt(32, 58) : 0;
         const y = bend ? randomInt(79, 102) : randomInt(30, 98);
-        const size = 32;
+        const size = randomInt(29, 39);
+        const tilt = randomInt(-18, 19) * Math.PI / 180;
         const t = x / (W - size);
         const top = y - bend * 4 * t * (1 - t);
-        const angle = Math.atan(-bend * 4 * (1 - 2 * t) / (W - size));
+        const angle = Math.atan(-bend * 4 * (1 - 2 * t) / (W - size)) + tilt;
         const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
         const mask = sliderMasks[randomInt(sliderMasks.length)];
-        const inside = (u, v) => mask[Math.floor(v * 48 / size)]?.[Math.floor(u * 48 / size)] === '1';
+        const warp = randomInt(50, 150) / 100;
+        const scale = randomInt(85, 101) / 100;
+        const inside = (u, v) => {
+            const center = size / 2;
+            const sx = ((u - center) / scale + center + warp * Math.sin(v / 4)) * 48 / size;
+            const sy = ((v - center) / scale + center + warp * Math.cos(u / 5)) * 48 / size;
+            return mask[Math.floor(sy)]?.[Math.floor(sx)] === '1';
+        };
         const image = png(W, H, (px, py) => {
             const dx = px + 0.5 - x - size / 2;
             const dy = py + 0.5 - top - size / 2;
@@ -79,35 +97,42 @@ export function makeBoard(mode, rgb, scatter = 0) {
             return [...original(Math.floor(x + size / 2 + cos * dx - sin * dy),
                 Math.floor(top + size / 2 + sin * dx + cos * dy)), 255];
         }, true);
-        return [{image, piece, y, size, ...(bend ? {bend} : {})}, x];
+        return [{image, piece, y, size, tilt, ...(bend ? {bend} : {})}, x];
     }
     if (mode === 'curve') {
-        const bend = (randomInt(2) === 0 ? -1 : 1) * randomInt(19, 55);
+        const bend = randomInt(72, 209) / 4 * (randomInt(2) ? -1 : 1);
+        const curve = [0, randomInt(5, 11) / 10, -randomInt(3, 8) / 10, 0];
         const image = png(W, H, (x, y) => {
             const u = (x - 20) / 260;
-            return u >= 0 && u <= 1 && Math.abs(y - 75 - bend * 4 * u * (1 - u)) < 2 ? ink : texture(x, y);
+            return u >= 0 && u <= 1 && Math.abs(y - curveAt(curve, u, bend)) < 2 ? ink : texture(x, y);
         });
-        return [{image}, bend];
+        return [{image, curve}, bend];
     }
     const icon = mode === 'icon';
-    const available = Object.keys(icon ? iconNames : glyphs);
+    const available = icon ? Object.keys(iconNames) : glyphNames.slice();
     const letters = Array.from({length: 8}, () => available.splice(randomInt(available.length), 1)[0]);
     const order = Array.from({length: 8}, (_, index) => index);
     const targets = Array.from({length: 3}, () => order.splice(randomInt(order.length), 1)[0]);
+    const variants = letters.map(() => {
+        const angle = randomInt(-25, 26) * Math.PI / 180;
+        return {cos: Math.cos(angle), sin: Math.sin(angle), dx: randomInt(-6, 7), dy: randomInt(-6, 7),
+            scale: randomInt(78, 113) / 100, warp: randomInt(1, 4), cover: randomInt(-18, 19)};
+    });
     const image = png(W, H, (x, y) => {
-        const col = Math.floor(x / 75);
-        const row = Math.floor(y / 75);
-        if (icon) return masks[letters[row * 4 + col]][y % 75 - 13]?.[x % 75 - 13] === '1' ? ink : texture(x, y);
-        const gx = Math.floor((x % 75 - 20) / 5);
-        const gy = Math.floor((y % 75 - 20) / 5);
-        return glyphs[letters[row * 4 + col]][gy]?.[gx] === '1' ? ink : texture(x, y);
+        const index = Math.floor(y / 75) * 4 + Math.floor(x / 75);
+        const {cos, sin, dx, dy, scale, warp, cover} = variants[index];
+        const u = x % 75 - 37.5 - dx, v = y % 75 - 37.5 - dy;
+        const sx = (cos * u + sin * v) / scale + warp * Math.sin(v / 8);
+        const sy = (-sin * u + cos * v) / scale + warp * Math.cos(u / 7);
+        const on = icon ? masks[letters[index]][Math.floor(sy + 24)]?.[Math.floor(sx + 24)] :
+            glyphs[letters[index]][Math.floor(sy / 5 + 3.5)]?.[Math.floor(sx / 5 + 3.5)];
+        return on === '1' && Math.abs(sy - cover) > 0.8 ? ink : texture(x, y);
     });
     return [{image, prompt: targets.map(i => icon ? iconNames[letters[i]] : letters[i])}, targets];
 }
 
 export function matches(mode, expected, answer) {
-    if (mode === 'click') return answer === true;
-    if (mode === 'slider' || mode === 'slider-v2' || mode === 'curve') return Number.isInteger(answer) && Math.abs(answer - expected) <= 5;
+    if (mode === 'slider' || mode === 'slider-v2' || mode === 'curve') return Number.isFinite(answer) && Math.abs(answer - expected) <= 2.5;
     if (!Array.isArray(answer) || answer.length !== expected.length) return false;
     return answer.every((point, i) => {
         const {x, y} = point ?? {};

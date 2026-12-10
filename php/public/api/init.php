@@ -3,8 +3,16 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../src/Api.php';
 
 Api::serve('init', static function (Api $api, object $request, string $generationId, string $transportKey): array {
-    $mode = $request->mode ?? null;
-    if (!in_array($mode, Api::protocol()['modes'], true)) throw new ApiError('invalid_mode', 400);
+    $context = [
+        'mode' => $request->mode ?? 'auto', 'site_key' => $request->site_key ?? 'default',
+        'purpose' => $request->purpose ?? 'verify',
+        'origin' => $_SERVER['HTTP_ORIGIN'] ?? ('http://' . ($_SERVER['HTTP_HOST'] ?? '')),
+    ];
+    if (isset($request->allowed_modes)) $context['allowed_modes'] = $request->allowed_modes;
+    [$status, $body] = Api::powRequest('site', ['context' => json_encode($context), 'source' => $api->sourceSubject()]);
+    $scope = json_decode($body, true);
+    if ($status !== 200) throw new ApiError($scope['error'] ?? 'unavailable', $status);
+    $mode = $scope['mode'];
     $generation = $request->generation ?? null;
     if (!is_string($generation) || preg_match('/\A[a-f0-9]{16}\z/', $generation) !== 1) {
         throw new ApiError('generation_expired', 409);
@@ -23,9 +31,11 @@ Api::serve('init', static function (Api $api, object $request, string $generatio
     $statement->bindValue(4, $api->now + 180, PDO::PARAM_INT);
     $statement->execute();
     try {
-        return ['id' => $id, 'key' => base64_encode($key)] + $api->issueGate($id, $env, $limit);
+        $api->statement('INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)', $id, $scope['site_key'], $scope['purpose'], $scope['origin'], $scope['audience'], $api->now+180);
+        return ['id' => $id, 'key' => base64_encode($key), 'mode' => $mode] + $api->issueGate($id, $env, $limit, $scope['pressure']);
     } catch (Throwable $error) {
         $api->statement('DELETE FROM challenges WHERE id=?', $id);
+        $api->statement('DELETE FROM challenge_scope WHERE id=?', $id);
         throw $error;
     }
 });

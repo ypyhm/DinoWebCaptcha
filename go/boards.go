@@ -164,10 +164,10 @@ func matches(mode, stored string, answer json.RawMessage) bool {
 	case "click":
 		return string(answer) == "true"
 	case "slider", "slider-v2", "curve":
-		var supplied *int64
-		var expected int64
+		var supplied *float64
+		var expected float64
 		return json.Unmarshal(answer, &supplied) == nil && supplied != nil &&
-			json.Unmarshal([]byte(stored), &expected) == nil && *supplied >= expected-5 && *supplied <= expected+5
+			json.Unmarshal([]byte(stored), &expected) == nil && *supplied >= expected-2.5 && *supplied <= expected+2.5
 	case "text", "icon":
 		var points []struct{ X, Y *int }
 		var expected []int

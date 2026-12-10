@@ -1,15 +1,24 @@
 'use strict';
 
-const {randomBytes} = require('node:crypto');
+const {randomBytes, createHash} = require('node:crypto');
 const {DatabaseSync} = require('node:sqlite');
 const {verify} = require('./hashwx.cjs');
 
-function delivery(db, generation, salt, nonce, algorithm) {
+function delivery(db, generation, salt, nonce, algorithm, address = "127.0.0.1") {
     const error = (status, code) => ({status, body: {error: code}});
-    if (!/^[0-9a-f]{16}$/.test(generation)) return error(404, 'not_found');
     const now = Math.floor(Date.now() / 1000);
-    const exists = db.prepare('SELECT 1 FROM protected_widget_chunks_v7 WHERE generation=? LIMIT 1');
-    if (!exists.get(generation)) return error(404, 'not_found');
+    const source = createHash('sha256').update(address).digest('hex');
+    const window = Math.floor(now / 60);
+    const limit = db.prepare(`INSERT INTO widget_limits VALUES(?,?,1)
+        ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits`);
+    db.prepare('DELETE FROM widget_limits WHERE expires<=?').run(now);
+    db.prepare('DELETE FROM widget_ticket_source WHERE expires<=?').run(now);
+    if (limit.get('ip|' + source + '|' + window, (window + 1) * 60).hits > 60) return error(429, 'rate_limited');
+    const exists = db.prepare('SELECT 1 FROM protected_widget_chunks_v8 WHERE generation=? LIMIT 1');
+    if (!/^[0-9a-f]{16}$/.test(generation) || !exists.get(generation)) return error(404, 'not_found');
+    if (!salt && !nonce && limit.get('gen|' + generation + '|' + window, (window + 1) * 60).hits > 600) {
+        return error(429, 'rate_limited');
+    }
     const compatible = (!salt && !nonce && algorithm === 'sha256') || /^s[0-9a-f]{64}$/.test(salt);
     if (compatible && !db.prepare('SELECT sha256_compat FROM pow_compatibility WHERE id=1').get().sha256_compat) {
         return error(403, 'browser_update_required');
@@ -22,13 +31,16 @@ function delivery(db, generation, salt, nonce, algorithm) {
             (SELECT count(*) FROM widget_delivery WHERE expires>?) < 4096`).run(issued, generation, now + lifetime, now).changes) {
             return error(429, 'rate_limited');
         }
+        db.prepare('INSERT INTO widget_ticket_source VALUES(?,?,?)').run(issued, source, now + lifetime);
         db.prepare('DELETE FROM widget_delivery WHERE expires<=?').run(now);
         return {status: 428, body: {salt: issued, work}};
     }
     if (!/^s?[0-9a-f]{64}$/.test(salt) ||
-        !db.prepare('DELETE FROM widget_delivery WHERE salt=? AND generation=? AND expires>? RETURNING salt').get(salt, generation, now) ||
+        !db.prepare(`DELETE FROM widget_delivery WHERE salt=? AND generation=? AND expires>?
+            AND EXISTS (SELECT 1 FROM widget_ticket_source WHERE widget_ticket_source.salt=widget_delivery.salt AND source=? AND expires>?)
+            RETURNING salt`).get(salt, generation, now, source, now) ||
         !verify(salt, nonce, salt.startsWith('s') ? 20000 : 10000)) return error(403, 'invalid_proof');
-    const rows = db.prepare('SELECT id,source FROM protected_widget_chunks_v7 WHERE generation=?').all(generation);
+    const rows = db.prepare('SELECT id,source FROM protected_widget_chunks_v8 WHERE generation=?').all(generation);
     if (rows.length < 3 || rows.length > 8) return error(404, 'not_found');
     return {status: 200, body: {chunks: Object.fromEntries(rows.map(row => [row.id, row.source]))}};
 }

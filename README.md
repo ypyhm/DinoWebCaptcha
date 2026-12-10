@@ -43,7 +43,7 @@ mkdir -p var
 ./var/dino-go
 ```
 
-五种后端的示例端口依次为 `8080` 到 `8084`。PHP 所需的 SQLite 版本为 3.35+。管理后台是可选的本机服务，详见 [部署指南](docs/DEPLOYMENT.md)。 [Node.js SQLite 文档](https://nodejs.org/api/sqlite.html)
+五种后端的示例端口依次为 `8080` 到 `8084`。PHP 所需的 SQLite 版本为 3.37+。管理后台是本机服务，可用于登记生产站点。 [部署指南](docs/DEPLOYMENT.md) · [版本记录](CHANGELOG.md) · [安全报告](SECURITY.md)
 
 ## 🔌 接入业务页面
 
@@ -58,7 +58,9 @@ mkdir -p var
 <script src="/load.js"></script>
 <script>
   DinoCaptcha.mount('#captcha', {
-    mode: 'slider',
+    siteKey: 'signup-web',
+    purpose: 'signup',
+    mode: 'auto',
     onSuccess(token) {
       document.querySelector('#captcha-token').value = token;
       document.querySelector('#submit').disabled = false;
@@ -67,12 +69,12 @@ mkdir -p var
 </script>
 ```
 
-业务后端在执行受保护的操作之前调用 `POST /api/token` 核销令牌。令牌有效期为 120 秒，可核销一次。调用示例见 [部署指南](docs/DEPLOYMENT.md)，字段和 v7 封包见 [接口协议](docs/API.md)。
+先登记示例中的站点密钥和用途。本地开发可省略 `siteKey` 和 `purpose`，使用默认站点。业务后端在执行受保护的操作前调用 `POST /api/token`，核对站点、用途、来源和受众。令牌有效期为 120 秒，可核销一次。 [部署指南](docs/DEPLOYMENT.md) · [接口协议](docs/API.md)
 
 ## 🛠️ 源码与构建
 
 - `php/public/api/` 把初始化、出题、校验、核销分别实现在四个 PHP 文件。共同的输入、存储和加解密逻辑位于 `php/src/`。
-- `node/`、`python/`、`java/` 和 `go/` 原生实现验证流程、存储、加密和题图生成。
+- 五种后端原生实现验证、存储和加密，并共用 `node/boards.mjs` 题图渲染器。PHP、Python、Java 和 Go 通过本机常驻服务调用渲染器、站点策略及 PoW 校验器。
 - `web/widget.src.js` 是浏览器源码。客户端请求 `/load.js` 并完成资源 PoW 后，会收到本代的 3–5 个加密 JS 分块。构建沿用原版随机标识符、分块 AES-GCM 和 SHA-256 校验。运行 `npm run build` 可在 `var/widget-build/` 查看构建样例。
 - 加载器和分块合计限 200,000 个未压缩字节，按实际大小发布。
 - `tests/contract.py` 对五个后端执行真实 HTTP 契约测试。`.github/workflows/ci.yml` 配置 GitHub Actions。

@@ -14,7 +14,7 @@ Api::serve('verify', static function (Api $api, object $request, string $id): ar
     $token = bin2hex(random_bytes(32));
     $api->db->beginTransaction();
     try {
-        $api->statement('INSERT INTO tokens VALUES(?,?)', hash('sha256', $token), $api->now + 120);
+        if (!$api->statement('INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', hash('sha256',$token),$row['mode'],$api->now+120,$id,$api->now)->rowCount()) throw new ApiError('challenge_unavailable',409);
         $api->statement('UPDATE js_generations SET successes=successes+1 WHERE id=?', substr($id, 0, 16));
         $api->recordReputation($gate, -2);
         $api->db->commit();

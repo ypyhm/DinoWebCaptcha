@@ -111,7 +111,7 @@ final class Boards
     public static function matches(string $mode, mixed $expected, mixed $answer): bool
     {
         if ($mode === 'click') return $answer === true;
-        if ($mode === 'slider' || $mode === 'slider-v2' || $mode === 'curve') return is_int($answer) && abs($answer - $expected) <= 5;
+        if ($mode === 'slider' || $mode === 'slider-v2' || $mode === 'curve') return (is_int($answer) || is_float($answer)) && is_finite((float)$answer) && abs($answer - $expected) <= 2.5;
         if (!is_array($answer) || count($answer) !== count($expected)) return false;
         foreach ($answer as $index => $point) {
             $x = $point->x ?? null;

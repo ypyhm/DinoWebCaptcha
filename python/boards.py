@@ -110,7 +110,7 @@ def matches(mode, expected, answer):
     if mode == "click":
         return answer is True
     if mode in ("slider", "slider-v2", "curve"):
-        return type(answer) is int and abs(answer - expected) <= 5
+        return type(answer) in (int, float) and abs(answer - expected) <= 2.5
     if not isinstance(answer, list) or len(answer) != len(expected):
         return False
     for point, target in zip(answer, expected):

@@ -1,5 +1,6 @@
 'use strict';
 
+const {putSite} = require('../web/site-policy.cjs');
 const {execFile} = require('node:child_process');
 const {createServer} = require('node:http');
 const {createHash, timingSafeEqual} = require('node:crypto');
@@ -196,6 +197,11 @@ createServer(async (req, res) => {
     if (!timingSafeEqual(digest(req.headers.authorization ?? ''), digest('Bearer ' + secret))) return json(res, 401, {error: '管理密钥无效'});
     try {
         if (req.method === 'GET' && path === '/generation') return json(res, 200, generationStatus());
+        if (req.method === 'GET' && path === '/sites') return json(res, 200, {sites: db.prepare('SELECT * FROM captcha_sites').all()});
+        if (req.method === 'POST' && path === '/sites') {
+            putSite(db, parse(await body(req, 8192)));
+            return json(res, 200, {ok: true});
+        }
         if (req.method === 'GET' && path === '/settings') {
             const settings = db.prepare('SELECT * FROM configuration WHERE id=1').get();
             settings.sha256_compat = db.prepare('SELECT sha256_compat FROM pow_compatibility WHERE id=1').get().sha256_compat;

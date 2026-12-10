@@ -49,6 +49,9 @@
     const messages = {
         incorrect_answer: '答案有误，请换题',
         invalid_session_proof: '验证会话已失效，请换题',
+        invalid_site_context: '站点验证配置无效',
+        site_not_allowed: '当前站点或验证用途未启用',
+        mode_not_allowed: '当前验证方式未启用',
         invalid_proof: '工作量校验失败，请重试',
         browser_update_required: '请更新浏览器',
         challenge_unavailable: '题目已过期，请换题',
@@ -117,18 +120,18 @@
         async __MN_sealRequest__(stage, body, session) {
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const innerIv = crypto.getRandomValues(new Uint8Array(12));
-            const aad = `dino-v7|${stage}|request|${session.id}|`;
+            const aad = `dino-v8|${stage}|request|${session.id}|`;
             const data = await messageCodec.seal(session.key, aad, iv, innerIv, encode(JSON.stringify(body)));
-            return {v: 7, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
+            return {v: 8, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
         },
 
         async __MN_openResponse__(stage, session, requestIv, envelope) {
-            const aad = `dino-v7|${stage}|response|${session.id}|${requestIv}`;
+            const aad = `dino-v8|${stage}|response|${session.id}|${requestIv}`;
             const plaintext = await messageCodec.open(session.key, aad, from64(envelope.iv), from64(envelope.data));
             return JSON.parse(new TextDecoder().decode(plaintext));
         },
 
-        async __MN_init__(base, mode, signal) {
+        async __MN_init__(base, options, signal) {
             const algorithm = {name: 'ECDH', namedCurve: 'P-256'};
             const peer = await crypto.subtle.importKey('spki', from64(DINO_TRANSPORT_PUBLIC_KEY), algorithm, false, []);
             const local = await crypto.subtle.generateKey(algorithm, false, ['deriveBits']);
@@ -138,11 +141,11 @@
             items.wasm = items.wasm && !runtime.sha256Pow && await canUseHashwx(base, signal);
             const entries = await Promise.all(Object.entries(items).map(async ([name, value]) => {
                 const iv = crypto.getRandomValues(new Uint8Array(12));
-                const aad = 'dino-v7|environment|' + runtime.generation + '|' + name;
+                const aad = 'dino-v8|environment|' + runtime.generation + '|' + name;
                 const bytes = await messageCodec.sealItem(key, aad, iv, encode(JSON.stringify(value)));
                 return [name, this.__MN_to64__(packMessageLayer(iv, bytes))];
             }));
-            return this.__MN_post__(base, 'init', {mode, items: Object.fromEntries(entries)}, signal, {id: runtime.generation, key, client});
+            return this.__MN_post__(base, 'init', {...options, items: Object.fromEntries(entries)}, signal, {id: runtime.generation, key, client});
         },
 
         async __MN_post__(base, stage, body, signal, session) {
@@ -244,6 +247,7 @@
             input.setAttribute('aria-label', instructions[board.mode]);
             input.min = piece ? '0' : '-60';
             input.max = piece ? String(300 - board.size) : '60';
+            input.step = '.25';
             input.value = '0';
             function draw() {
                 context.drawImage(background, 0, 0);
@@ -263,7 +267,7 @@
                     }
                     context.save();
                     context.translate(value + half, board.y + half - bend * 4 * t * (1 - t));
-                    context.rotate(Math.atan(-bend * 4 * (1 - 2 * t) / span));
+                    context.rotate(Math.atan(-bend * 4 * (1 - 2 * t) / span) + (board.tilt || 0));
                     context.drawImage(finishedPiece, -half, -half, board.size, board.size);
                     context.restore();
                 } else {
@@ -271,8 +275,15 @@
                     context.setLineDash([6, 4]);
                     context.strokeStyle = '#fff';
                     context.lineWidth = 2;
+                    const points = board.curve;
                     context.moveTo(20, 75);
-                    context.quadraticCurveTo(150, 75 + 2 * value, 280, 75);
+                    for (let index = 0; index < points.length - 1; index++) {
+                        const width = 260 / (points.length - 1);
+                        const start = 20 + index * width;
+                        const end = start + width;
+                        context.bezierCurveTo(start + width / 3, 75 + value * points[index],
+                            end - width / 3, 75 + value * points[index + 1], end, 75 + value * points[index + 1]);
+                    }
                     context.stroke();
                 }
             }
@@ -282,7 +293,7 @@
             return () => Number(input.value);
         },
 
-        __MN_mount__(target, {mode = 'slider', base = defaultBase, onSuccess = () => {}} = {}) {
+        __MN_mount__(target, {mode = 'auto', siteKey = 'default', purpose = 'verify', allowedModes, base = defaultBase, onSuccess = () => {}} = {}) {
             const methods = this;
             const url = new URL(base, document.baseURI);
             if (!url.pathname.endsWith('/')) url.pathname += '/';
@@ -306,7 +317,7 @@
                 }
                 try {
                     if (!window.isSecureContext || !crypto.subtle) throw new Error('请通过 HTTPS 加载验证');
-                    const init = await methods.__MN_init__(url, mode, signal);
+                    const init = await methods.__MN_init__(url, {mode, site_key: siteKey, purpose, allowed_modes: allowedModes}, signal);
                     const key = from64(init.key);
                     const session = {id: init.id, key};
                     status.textContent = '正在检查验证请求…';
@@ -323,12 +334,8 @@
                             onSuccess(token);
                         } catch (err) { error(err.message); }
                     }
-                    if (board.mode === 'click') {
-                        await submit(true);
-                        return;
-                    }
                     const answer = await methods.__MN_render__(board, panel, signal);
-                    status.textContent = instructions[mode] + (board.prompt ? '「' + board.prompt.join('、') + '」' : '');
+                    status.textContent = instructions[board.mode] + (board.prompt ? '「' + board.prompt.join('、') + '」' : '');
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();
                         if (value === null) return;

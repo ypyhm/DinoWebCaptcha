@@ -44,7 +44,7 @@ def sha256_nonce(gate):
 
 
 def aad(stage, direction, key_id, nonce=""):
-    return f"dino-v7|{stage}|{direction}|{key_id}|{nonce}".encode()
+    return f"dino-v8|{stage}|{direction}|{key_id}|{nonce}".encode()
 
 
 def request(url, data=None, authorization=None, extra=None):
@@ -95,7 +95,7 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None):
         sealed = layer(key, ident, 1, context, iv, payload, False)
     else:
         sealed = AESGCM(key).encrypt(iv, payload, context)
-    body = {"v": 7, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
+    body = {"v": 8, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
     if client:
         body.update(generation=ident, client=client)
     auth = "Bearer " + SECRET if stage == "token" else None
@@ -185,10 +185,10 @@ def verify_contract(base, db):
         source = bytes(channel for y in range(150) for x in range(300) for channel in pixel(x, y))
         storage.execute("INSERT INTO backgrounds(rgb,created) VALUES(?,?)", (source, int(time.time())))
 
-    def init_for(mode, gen=None, expected=200, extra=None, values=None, swap=False):
+    def init_for(mode, gen=None, expected=200, extra=None, values=None, swap=False, **site_context):
         ident = gen or generation
         with closing(sqlite3.connect(db)) as storage:
-            pem, = storage.execute("SELECT private_key FROM js_transport_keys_v7 WHERE generation=?", (ident,)).fetchone()
+            pem, = storage.execute("SELECT private_key FROM js_transport_keys_v8 WHERE generation=?", (ident,)).fetchone()
         public = serialization.load_pem_private_key(pem.encode(), password=None).public_key()
         browser = ec.generate_private_key(ec.SECP256R1())
         key = browser.exchange(ec.ECDH(), public)
@@ -196,12 +196,12 @@ def verify_contract(base, db):
         items = {}
         for name, value in (client_data() if values is None else values).items():
             iv = secrets.token_bytes(12)
-            context = f"dino-v7|environment|{ident}|{name}".encode()
+            context = f"dino-v8|environment|{ident}|{name}".encode()
             items[name] = b64encode(iv + layer(key, ident, 0, context, iv, json.dumps(value).encode(), False)).decode()
         if swap:
             first, second = PROBES[:2]
             items[first], items[second] = items[second], items[first]
-        return exchange(base, "init", {"mode": mode, "items": items}, (ident, key), expected, extra, b64encode(spki).decode())
+        return exchange(base, "init", {"mode": mode, "items": items, **site_context}, (ident, key), expected, extra, b64encode(spki).decode())
 
     def work(gate, valid=True):
         nonce = subprocess.check_output([os.environ.get("DINO_NODE") or "node",
@@ -210,25 +210,43 @@ def verify_contract(base, db):
                                         cwd=ROOT, timeout=30, text=True).strip()
         return {"mark": gate["mark"], "nonce": nonce}
 
+    def correct_verify(session, proof):
+        with closing(sqlite3.connect(db)) as storage:
+            mode, stored = storage.execute("SELECT mode,answer FROM challenges WHERE id=?", (session[0],)).fetchone()
+        expected = json.loads(stored)
+        answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
+                  if mode in ("text", "icon") else expected)
+        time.sleep(.20)
+        return exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session)
+
+    def rotated(old):
+        for _ in range(150):
+            wire = request(base + "/load.js")[1]
+            match = re.search(rb'"generation":"([a-f0-9]{16})"', wire) if isinstance(wire, bytes) else None
+            if match and match[1].decode() != old:
+                return widget()
+            time.sleep(.2)
+        raise AssertionError("Background prebuild did not publish")
+
     def get_board(init, session):
         payload = work(init)
         return exchange(base, "puzzle", payload, session), payload
 
     assert request(base + "/api/init")[0] == 405
-    for version in (1, 2, 3, 4, 5, 6, 7):
+    for version in (1, 2, 3, 4, 5, 6, 7, 8):
         assert request(base + "/api/init", {"v": version, "mode": "click", "generation": generation})[0] == 400
     for removed in ("vt", "vt-opposite"):
-        assert init_for(removed, expected=400)["error"] == "invalid_mode"
-    assert request(base + "/api/token", {"v": 7})[0] == 401
+        assert init_for(removed, expected=400)["error"] == "invalid_site_context"
+    assert request(base + "/api/token", {"v": 8})[0] == 401
     service = "", sha256(("dino-token-v1|" + SECRET).encode()).digest()
     for mode in MODES:
         with closing(sqlite3.connect(db)) as storage, storage:
             storage.execute("DELETE FROM limits")
         init = init_for(mode)
-        assert set(init) == {"id", "key", "mark", "work", "salt"}
+        assert set(init) == {"id", "key", "mark", "work", "salt", "mode"}
         session = init["id"], b64decode(init["key"])
-        assert request(base + "/api/puzzle", {"v": 7, "id": session[0], **client_data()})[0] == 400
-        if mode == "click":
+        assert request(base + "/api/puzzle", {"v": 8, "id": session[0], **client_data()})[0] == 400
+        if mode == "slider":
             first, second = PROBES[:2]
             probes = client_data()
             wrong_name = {name: value for name, value in probes.items() if name != first}
@@ -253,7 +271,7 @@ def verify_contract(base, db):
             expected = json.loads(storage.execute("SELECT answer FROM challenges WHERE id=?", (session[0],)).fetchone()[0])
         if mode in ("slider", "slider-v2"):
             piece = b64decode(board["piece"])
-            assert piece[16:24] == bytes.fromhex("0000002000000020") and piece[25] == 6
+            assert int.from_bytes(piece[16:20], "big") == board["size"] and piece[25] == 6
             assert top_left(board["piece"]) == (0, 0, 0)
             assert ("bend" in board) == (mode == "slider-v2")
         if mode == "icon":
@@ -262,10 +280,13 @@ def verify_contract(base, db):
             assert set(board["prompt"]) <= set(names.values())
         answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
                   if mode in ("text", "icon") else expected)
+        time.sleep(0.20)
         verified = exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session)
         assert set(verified) == {"token"}
         assert exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session, 409)["error"] == "challenge_unavailable"
-        assert exchange(base, "token", verified, service)["valid"] is True
+        assert exchange(base, "token", {**verified, "audience": "wrong"}, service, 400)["error"] == "invalid_token"
+        claims = exchange(base, "token", {**verified, "mode": mode, "origin": base, "purpose": "verify"}, service)
+        assert claims == {"valid": True, "mode": mode, "site_key":"default", "purpose":"verify", "origin":base, "audience":base}
         assert exchange(base, "token", verified, service, 400)["error"] == "invalid_token"
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("DELETE FROM limits")
@@ -284,12 +305,12 @@ def verify_contract(base, db):
     init = init_for("click")
     session = init["id"], b64decode(init["key"])
     _, proof = get_board(init, session)
-    token = exchange(base, "verify", {"answer": True, "mark": proof["mark"]}, session)["token"]
+    token = correct_verify(session, proof)["token"]
     with ThreadPoolExecutor(max_workers=2) as pool:
         def try_redeem():
             iv = secrets.token_bytes(12)
             data = AESGCM(service[1]).encrypt(iv, json.dumps({"token": token}).encode(), aad("token", "request", ""))
-            return request(base + "/api/token", {"v": 7, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
+            return request(base + "/api/token", {"v": 8, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
                            "Bearer " + SECRET)[0]
         assert sorted(job.result() for job in (pool.submit(try_redeem), pool.submit(try_redeem))) == [200, 400]
 
@@ -300,15 +321,15 @@ def verify_contract(base, db):
     session = init["id"], b64decode(init["key"])
     _, proof = get_board(init, session)
     assert widget()[0] == generation
-    exchange(base, "verify", {"answer": True, "mark": proof["mark"]}, session)
-    replacement, replacement_chunks = widget()
+    correct_verify(session, proof)
+    replacement, replacement_chunks = rotated(generation)
     assert replacement != generation
     assert request(old_chunks)[0] == 428
     assert init_for("click", generation)["id"].startswith(generation)
     with closing(sqlite3.connect(db)) as storage, storage:
         assert storage.execute("SELECT successes FROM js_generations WHERE id=?", (generation,)).fetchone()[0] == 500
         storage.execute("UPDATE js_generations SET created=? WHERE id=?", (int(time.time()) - 3001, replacement))
-    assert widget()[0] != replacement
+    assert rotated(replacement)[0] != replacement
     assert init_for("click", replacement)["id"].startswith(replacement)
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("UPDATE js_generations SET retired=? WHERE id=?", (int(time.time()) - 1, replacement))
@@ -333,9 +354,9 @@ def verify_contract(base, db):
     assert next_gate["work"] == 20000
     with closing(sqlite3.connect(db)) as storage, storage:
         assert storage.execute("SELECT score FROM reputation ORDER BY score").fetchall() == [(3,), (3,)]
-    assert exchange(base, "puzzle", work(next_gate), next_session)["mode"] == "click"
+    assert exchange(base, "puzzle", work(next_gate), next_session)["mode"] == "slider"
     assert exchange(base, "verify", {"answer": True}, next_session, 400)["error"] == "invalid_session_proof"
-    assert "token" in exchange(base, "verify", {"answer": True, "mark": next_gate["mark"]}, next_session)
+    assert "token" in correct_verify(next_session, next_gate)
     with closing(sqlite3.connect(db)) as storage:
         assert storage.execute("SELECT score FROM reputation ORDER BY score").fetchall() == [(3,), (3,)]
 
@@ -363,8 +384,22 @@ def verify_contract(base, db):
     assert re.fullmatch(r"s[0-9a-f]{64}", gate["salt"]) and gate["work"] >= 40000
     nonce = sha256_nonce(gate)
     payload = {"mark": gate["mark"], "nonce": nonce}
-    assert exchange(base, "puzzle", payload, session)["mode"] == "click"
-    assert "token" in exchange(base, "verify", {"answer": True, "mark": gate["mark"]}, session)
+    assert exchange(base, "puzzle", payload, session)["mode"] == "slider"
+    assert "token" in correct_verify(session, gate)
+
+    with closing(sqlite3.connect(db)) as storage, storage:
+        storage.execute("DELETE FROM limits")
+        storage.execute("DELETE FROM reputation")
+        storage.execute("INSERT INTO captcha_sites VALUES(?,?,?,?,?)", ("checkout", base, "orders", '["pay"]', '["curve","icon"]'))
+    site = {"site_key": "checkout", "purpose": "pay"}
+    assert init_for("auto", active, 403)["error"] == "site_not_allowed"
+    assert init_for("auto", active, 403, {"Origin": "https://wrong.example"}, **site)["error"] == "site_not_allowed"
+    assert init_for("slider", active, 403, **site)["error"] == "mode_not_allowed"
+    assert init_for("auto", active, allowed_modes=["icon"], **site)["mode"] == "icon"
+    with closing(sqlite3.connect(db)) as storage, storage:
+        storage.execute("INSERT OR REPLACE INTO request_load VALUES(?,500)", (int(time.time()),))
+    gate = init_for("auto", active, **site)
+    assert gate["work"] >= 40000 and gate["mode"] == "icon"
 
 
 def main():
@@ -393,8 +428,20 @@ def main():
         }
         with tempfile.TemporaryFile() as log:
             worker = subprocess.Popen([os.environ.get("DINO_NODE") or "node", "web/pow-service.cjs"], cwd=ROOT, env=env, stdout=log, stderr=log) if args.runtime != "node" else None
-            server = subprocess.Popen(commands[args.runtime], cwd=ROOT, env=env, stdout=log, stderr=log)
+            server = None
             try:
+                if worker is not None:
+                    for _ in range(50):
+                        if worker.poll() is not None:
+                            raise RuntimeError("PoW service exited during startup")
+                        try:
+                            with socket.create_connection(("127.0.0.1", pow_port), timeout=0.2):
+                                break
+                        except OSError:
+                            time.sleep(0.1)
+                    else:
+                        raise TimeoutError("PoW service did not start")
+                server = subprocess.Popen(commands[args.runtime], cwd=ROOT, env=env, stdout=log, stderr=log)
                 for _ in range(50):
                     if server.poll() is not None:
                         raise RuntimeError("Server exited before accepting requests")
@@ -409,13 +456,14 @@ def main():
                 print(log.read().decode(errors="replace"))
                 raise
             finally:
-                if server.poll() is None:
-                    server.terminate()
-                server.wait(timeout=5)
+                if server is not None:
+                    if server.poll() is None:
+                        server.terminate()
+                    server.wait(timeout=5)
                 if worker is not None:
                     worker.terminate()
                     worker.wait(timeout=5)
-    print(args.runtime + ": six modes, ordered icon selection, direct PoW initialization, HashWX and SHA-256 proof of work, reputation, nested encrypted envelope, one-time redemption, generation rotation and regional limiting passed")
+    print(args.runtime + ": five challenge modes, smart selection, HashWX and SHA-256 PoW, reputation, scoped token redemption, rotation and regional limiting passed")
 
 
 if __name__ == "__main__":

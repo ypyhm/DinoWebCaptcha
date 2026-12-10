@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -112,7 +111,12 @@ func openServer() (*server, error) {
 		return nil, err
 	}
 	s.db.SetMaxOpenConns(1)
-	for query := range strings.SplitSeq("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; "+string(schema), ";") {
+	statements, trigger, _ := strings.Cut(string(schema), "CREATE TRIGGER ")
+	queries := strings.Split("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; "+statements, ";")
+	if trigger != "" {
+		queries = append(queries, "CREATE TRIGGER "+trigger)
+	}
+	for _, query := range queries {
 		if strings.TrimSpace(query) == "" {
 			continue
 		}
@@ -164,7 +168,7 @@ type envelope struct {
 }
 
 func aad(stage, direction, id, nonce string) []byte {
-	return []byte("dino-v7|" + stage + "|" + direction + "|" + id + "|" + nonce)
+	return []byte("dino-v8|" + stage + "|" + direction + "|" + id + "|" + nonce)
 }
 
 func messageLayer(key []byte, id string, index int, context, iv, data []byte, decrypt bool) ([]byte, error) {
@@ -285,7 +289,7 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
 		var private string
-		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v7 WHERE generation=?", id).Scan(&private)
+		err := s.db.QueryRowContext(r.Context(), "SELECT private_key FROM js_transport_keys_v8 WHERE generation=?", id).Scan(&private)
 		if errors.Is(err, sql.ErrNoRows) {
 			return envelope{}, nil, fail(409, "generation_expired")
 		}
@@ -382,6 +386,14 @@ type riskPolicy struct {
 
 var countryPattern = regexp.MustCompile(`^[A-Z]{2}$`)
 
+func (s *server) requestAddress(r *http.Request) string {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip == os.Getenv("DINO_TRUSTED_PROXY") && net.ParseIP(r.Header.Get("X-Real-IP")) != nil {
+		return r.Header.Get("X-Real-IP")
+	}
+	return ip
+}
+
 func (s *server) risk(r *http.Request, now int64, enqueue bool) (riskPolicy, error) {
 	ctx := r.Context()
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -423,15 +435,32 @@ func (s *server) risk(r *http.Request, now int64, enqueue bool) (riskPolicy, err
 }
 
 func (s *server) initialize(ctx context.Context, input payload, now int64, risk riskPolicy, transportKey []byte) (map[string]any, error) {
-	mode, generation := input.text("mode"), input.text("generation")
-	if !slices.Contains(s.config.Modes, mode) {
-		return nil, fail(400, "invalid_mode")
+	generation := input.text("generation")
+	selected := make(payload)
+	for _, field := range []string{"mode", "site_key", "purpose", "origin", "allowed_modes"} {
+		if value, exists := input[field]; exists {
+			selected[field] = value
+		}
 	}
+	body, _ := json.Marshal(selected)
+	status, bytes, err := requestPow(ctx, "site", url.Values{"context": {string(body)}, "source": {digest(s.secret + "|reputation|source|" + risk.ip)}})
+	var scope struct {
+		Mode, Purpose, Origin, Audience, Error string
+		SiteKey                                string `json:"site_key"`
+		Pressure                               int
+	}
+	if err != nil || json.Unmarshal(bytes, &scope) != nil {
+		return nil, fail(503, "unavailable")
+	}
+	if status != 200 {
+		return nil, fail(status, scope.Error)
+	}
+	mode := scope.Mode
 	if !generationPattern.MatchString(generation) {
 		return nil, fail(409, "generation_expired")
 	}
 	var retired sql.NullInt64
-	err := s.db.QueryRowContext(ctx, "SELECT retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", generation, now).Scan(&retired)
+	err = s.db.QueryRowContext(ctx, "SELECT retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", generation, now).Scan(&retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fail(409, "generation_expired")
 	}
@@ -452,13 +481,17 @@ func (s *server) initialize(ctx context.Context, input payload, now int64, risk 
 	err = s.db.QueryRowContext(ctx, "SELECT fp_limit FROM runtime_policy").Scan(&limit)
 	var result map[string]any
 	if err == nil {
-		result, err = s.issueGate(ctx, input, transportKey, generation, id, now, risk.ip, limit)
+		_, err = s.db.ExecContext(ctx, "INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)", id, scope.SiteKey, scope.Purpose, scope.Origin, scope.Audience, now+180)
+	}
+	if err == nil {
+		result, err = s.issueGate(ctx, input, transportKey, generation, id, now, risk.ip, limit, scope.Pressure)
 	}
 	if err != nil {
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM challenges WHERE id=?", id)
+		_, _ = s.db.ExecContext(ctx, "DELETE FROM challenge_scope WHERE id=?", id)
 		return nil, err
 	}
-	result["id"], result["key"] = id, base64.StdEncoding.EncodeToString(key)
+	result["id"], result["key"], result["mode"] = id, base64.StdEncoding.EncodeToString(key), mode
 	return result, nil
 }
 
@@ -512,10 +545,6 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 	if err != nil {
 		return nil, err
 	}
-	var scatter int
-	if err = s.db.QueryRowContext(ctx, "SELECT scatter FROM runtime_policy").Scan(&scatter); err != nil {
-		return nil, err
-	}
 	gate, err := s.requireGate(ctx, id, data, now)
 	if err != nil {
 		return nil, err
@@ -531,20 +560,15 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 		}
 		return nil, fail(400, "invalid_proof")
 	}
-	var rgb []byte
-	if mode != "click" {
-		if err = s.db.QueryRowContext(ctx, "SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1").Scan(&rgb); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
+	status, response, err := requestPow(ctx, "board", url.Values{"mode": {mode}})
+	var challenge struct {
+		Board  map[string]any
+		Answer json.RawMessage
 	}
-	if !slices.Contains(s.config.Modes, mode) {
-		return nil, fail(409, "challenge_unavailable")
+	if err != nil || status != 200 || json.Unmarshal(response, &challenge) != nil {
+		return nil, fail(503, "unavailable")
 	}
-	challenge, err := makeBoard(mode, s.art, rgb, scatter)
-	if err != nil {
-		return nil, err
-	}
-	answer, _ := json.Marshal(challenge.answer)
+	answer := challenge.Answer
 	item, err := s.db.ExecContext(ctx, "UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL", string(answer), id, now)
 	if err != nil {
 		return nil, err
@@ -553,8 +577,8 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 	if err == nil && changed != 1 {
 		return nil, fail(409, "challenge_unavailable")
 	}
-	challenge.data["mode"] = mode
-	return challenge.data, err
+	challenge.Board["mode"] = mode
+	return challenge.Board, err
 }
 
 func (s *server) verifyWork(ctx context.Context, gate challengeGate, nonce string) (bool, error) {
@@ -572,9 +596,15 @@ func (s *server) verifyWork(ctx context.Context, gate challengeGate, nonce strin
 	return *result.Valid, nil
 }
 
-var powHTTP = &http.Client{Timeout: 5 * time.Second}
+var powHTTP = &http.Client{}
 
 func requestPow(ctx context.Context, route string, values url.Values) (int, []byte, error) {
+	timeout := 5 * time.Second
+	if route == "loader" {
+		timeout = 50 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	address := "http://127.0.0.1:" + env("DINO_POW_PORT", "8787") + "/" + route + "?" + values.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
@@ -612,7 +642,7 @@ func validFingerprintPart(value any) bool {
 	return scalar(value)
 }
 
-func (s *server) issueGate(ctx context.Context, data payload, key []byte, generation, id string, now int64, address string, fpLimit int64) (map[string]any, error) {
+func (s *server) issueGate(ctx context.Context, data payload, key []byte, generation, id string, now int64, address string, fpLimit int64, pressure int) (map[string]any, error) {
 	if _, err := s.readGate(ctx, id, now); err == nil {
 		return nil, fail(409, "challenge_unavailable")
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -628,7 +658,7 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		if err != nil || len(value) > 512 || len(packet) <= 28 {
 			return nil, fail(400, "invalid_client_data")
 		}
-		return messageLayer(key, generation, 0, []byte("dino-v7|environment|"+generation+"|"+name), packet[:12], packet[12:], true)
+		return messageLayer(key, generation, 0, []byte("dino-v8|environment|"+generation+"|"+name), packet[:12], packet[12:], true)
 	}
 	environment := make(map[string]bool, len(s.config.Probes))
 	for _, name := range s.config.Probes {
@@ -677,7 +707,7 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		gate.source, gate.device, now).Scan(&total); err != nil {
 		return nil, err
 	}
-	difficulty := 10 + total/4
+	difficulty := 10 + total/4 + pressure
 	if weight >= 4 {
 		difficulty++
 	}
@@ -729,8 +759,10 @@ func (s *server) verify(ctx context.Context, data payload, id string, now int64)
 	}
 	defer tx.Rollback()
 	token := hex.EncodeToString(randomBytes(32))
-	if _, err = tx.ExecContext(ctx, "INSERT INTO tokens VALUES(?,?)", digest(token), now+120); err != nil {
+	if stored, err := tx.ExecContext(ctx, "INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)", digest(token), mode, now+120, id, now); err != nil {
 		return nil, err
+	} else if count, err := stored.RowsAffected(); err != nil || count != 1 {
+		return nil, fail(409, "challenge_unavailable")
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE js_generations SET successes=successes+1 WHERE id=?", id[:16]); err != nil {
 		return nil, err
@@ -746,12 +778,21 @@ func (s *server) redeem(ctx context.Context, data payload, now int64) (map[strin
 	if !idPattern.MatchString(token) {
 		return nil, fail(400, "invalid_token")
 	}
-	var hash string
-	err := s.db.QueryRowContext(ctx, "DELETE FROM tokens WHERE hash=? AND expires>? RETURNING hash", digest(token), now).Scan(&hash)
+	names := []string{"mode", "origin", "audience", "purpose", "site_key"}
+	args := []any{digest(token), now}
+	for _, name := range names {
+		value := data.text(name)
+		if _, present := data[name]; present && value == "" {
+			return nil, fail(400, "invalid_claims")
+		}
+		args = append(args, value)
+	}
+	var mode, origin, audience, purpose, siteKey string
+	err := s.db.QueryRowContext(ctx, "DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", args...).Scan(&mode, &origin, &audience, &purpose, &siteKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fail(400, "invalid_token")
 	}
-	return map[string]any{"valid": true}, err
+	return map[string]any{"valid": true, "mode": mode, "origin": origin, "audience": audience, "purpose": purpose, "site_key": siteKey}, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, data map[string]any) {
@@ -796,7 +837,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 			return nil, err
 		}
 	}
-	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation"} {
+	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope", "scoped_tokens", "challenge_timing"} {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires<=?", now); err != nil {
 			return nil, err
 		}
@@ -806,6 +847,21 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 		return nil, err
 	}
 	*secured = secure
+	if stage != "token" {
+		if _, err = s.db.ExecContext(ctx, "DELETE FROM request_load WHERE second<=?", now-6); err != nil {
+			return nil, err
+		}
+		if _, err = s.db.ExecContext(ctx, "INSERT INTO request_load VALUES(?,1) ON CONFLICT(second) DO UPDATE SET requests=requests+1", now); err != nil {
+			return nil, err
+		}
+	}
+	if stage == "init" {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			origin = "http://" + r.Host
+		}
+		data["origin"], _ = json.Marshal(origin)
+	}
 	if stage == "puzzle" || stage == "verify" {
 		var original string
 		err = s.db.QueryRowContext(ctx, "SELECT source FROM hashwx_gates WHERE id=? AND mark=? AND expires>?", secure.id, data.text("mark"), now).Scan(&original)
@@ -848,7 +904,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if part := chunkPath.FindStringSubmatch(r.URL.Path); part != nil && r.Method == http.MethodGet {
 		status, bytes, err := requestPow(r.Context(), "bundle", url.Values{
 			"generation": {part[1]}, "salt": {r.Header.Get("X-Dino-Salt")},
-			"nonce": {r.Header.Get("X-Dino-Nonce")}, "algorithm": {r.Header.Get("X-Dino-Pow")},
+			"nonce": {r.Header.Get("X-Dino-Nonce")}, "algorithm": {r.Header.Get("X-Dino-Pow")}, "ip": {s.requestAddress(r)},
 		})
 		if err != nil {
 			writeJSON(w, 503, map[string]any{"error": "unavailable"})
@@ -860,18 +916,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (r.URL.Path == "/load.js") && r.Method == http.MethodGet {
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		defer cancel()
-		var js []byte
-		err := s.db.QueryRowContext(ctx, "SELECT widget FROM current_widget_v7_split").Scan(&js)
-		if errors.Is(err, sql.ErrNoRows) {
-			js, err = exec.CommandContext(ctx, env("DINO_NODE", "node"), filepath.Join(s.root, "web/generations.cjs"), s.database).Output()
-		}
-		if err != nil {
+		status, js, err := requestPow(r.Context(), "loader", url.Values{})
+		if err != nil || status != 200 {
 			writeJSON(w, 503, map[string]any{"error": "unavailable"})
 			return
 		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(js)
 		return
 	}
