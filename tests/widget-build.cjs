@@ -64,4 +64,37 @@ const assembled = shell[0] + '{' + groups.join(',\n') + '}' + shell[1];
 assert.doesNotMatch(assembled, /DINO_MESSAGE_LAYERS|DINO_TRANSPORT_PUBLIC_KEY|DINO_HASHWX_CORE|BEGIN PRIVATE KEY/);
 assert.doesNotThrow(() => new Script(assembled));
 assert.ok(size <= targetBytes);
-console.log(`Verified loader and ${blocks.length} encrypted JS files (${size} bytes total).`);
+
+async function verifyInitialization() {
+    const element = () => ({
+        style: {}, setAttribute() {}, append() {}, replaceChildren(...children) { this.children = children; },
+        getContext() { return null; }, addEventListener() {},
+    });
+    const root = {...element(), replaceChildren(child) { this.panel = child; }};
+    const document = {createElement: element, baseURI: 'https://captcha.example/'};
+    const runtime = {parts: {}, script: 'https://captcha.example/load.js', generation, sha256Pow: true};
+    const browser = {__DINO_OSS_RUNTIME__: runtime, isSecureContext: true};
+    let request;
+    runInNewContext(assembled, {window: browser, document, crypto, URL, Uint8Array, TextEncoder, TextDecoder, AbortController,
+        atob, btoa, location: new URL(document.baseURI), navigator: {userAgent: 'Test', platform: 'Test', language: 'en'}, screen: {},
+        async fetch(url, options) {
+            request = [url.href, JSON.parse(options.body)];
+            return {ok: false, json: async () => ({error: 'invalid_site_context'})};
+        }}, {timeout: 1000});
+    await runtime.boot(root, {}).reset();
+    assert.ok(request, `Built widget did not initialize: ${root.panel.children?.[0]?.textContent}`);
+    const [url, packet] = request;
+    assert.equal(url, 'https://captcha.example/api/init');
+    assert.equal(packet.generation, generation);
+    assert.equal(packet.v, 8);
+    assert.equal(Buffer.from(packet.iv, 'base64').length, 12);
+    assert.ok(Buffer.from(packet.client, 'base64').length > 50);
+    assert.ok(Buffer.from(packet.data, 'base64').length > 100);
+}
+
+verifyInitialization().then(() => {
+    console.log(`Verified loader, ${blocks.length} encrypted JS files (${size} bytes total), and built-widget initialization.`);
+}).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

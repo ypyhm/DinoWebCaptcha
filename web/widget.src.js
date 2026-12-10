@@ -24,6 +24,7 @@
     }
 
     async function cryptMessageLayer(operation, bytes, iv, additionalData, derive, length) {
+        if (typeof derive !== 'function') throw new Error('验证资源版本不匹配，请刷新页面');
         const material = await derive();
         const key = await crypto.subtle.importKey('raw', material.slice(0, length), 'AES-GCM', false, [operation]);
         return new Uint8Array(await crypto.subtle[operation]({name: 'AES-GCM', iv, additionalData}, key, bytes));
