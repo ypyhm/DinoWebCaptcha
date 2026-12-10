@@ -71,6 +71,8 @@ mkdir -p var
 
 先登记示例中的站点密钥和用途。本地开发可省略 `siteKey` 和 `purpose`，使用默认站点。业务后端在执行受保护的操作前调用 `POST /api/token`，核对站点、用途、来源和受众。令牌有效期为 120 秒，可核销一次。 [部署指南](docs/DEPLOYMENT.md) · [接口协议](docs/API.md)
 
+可在同一页面挂载多个组件，每次调用 `DinoCaptcha.mount()` 时指定各自的容器、`siteKey`、`purpose` 和 `onSuccess`。应用后端使用对应的 `app_secret` 核销令牌。应用策略与密钥可在管理后台的「应用管理」中维护。
+
 ## 🛠️ 源码与构建
 
 - `php/public/api/` 把初始化、出题、校验、核销分别实现在四个 PHP 文件。共同的输入、存储和加解密逻辑位于 `php/src/`。

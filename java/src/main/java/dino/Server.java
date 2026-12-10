@@ -213,6 +213,7 @@ public final class Server {
 
     private Envelope protect(Connection db, String stage, JsonObject data, long now, String authorization) throws Exception {
         String id = text(data, "id");
+        String credential = "";
         byte[] key;
         if (stage.equals("init")) {
             id = text(data, "generation");
@@ -226,10 +227,18 @@ public final class Server {
             }
         } else if (stage.equals("token")) {
             id = "";
-            if (!MessageDigest.isEqual(hash("Bearer " + secret), hash(Objects.toString(authorization, "")))) {
-                throw new ApiError(401, "unauthorized");
+            String auth = Objects.toString(authorization, "");
+            String serviceSecret = secret;
+            if (!MessageDigest.isEqual(hash("Bearer " + secret), hash(auth))) {
+                if (!auth.matches("Bearer dino_app_[a-f0-9]{64}")) throw new ApiError(401, "unauthorized");
+                credential = digest(auth);
+                try (var query = prepare(db, "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", credential);
+                     var row = query.executeQuery()) {
+                    if (!row.next()) throw new ApiError(401, "unauthorized");
+                }
+                serviceSecret = auth.substring(7);
             }
-            key = hash("dino-token-v1|" + secret);
+            key = hash("dino-token-v1|" + serviceSecret);
         } else {
             if (!ID.matcher(id).matches()) throw new ApiError(400, "invalid_id");
             try (var query = prepare(db, "SELECT key FROM challenges WHERE id=? AND expires>?", id, now);
@@ -252,6 +261,7 @@ public final class Server {
             var clear = parse(plain);
             if (clear == null || !clear.isJsonObject()) throw new IllegalArgumentException();
             if (stage.equals("init")) clear.getAsJsonObject().addProperty("generation", id);
+            if (stage.equals("token")) clear.getAsJsonObject().addProperty("authenticatedApp", credential);
             return new Envelope(stage, id, key, iv, clear.getAsJsonObject());
         } catch (GeneralSecurityException | IllegalArgumentException | JsonParseException | IOException error) {
             throw new ApiError(400, "invalid_envelope");
@@ -499,7 +509,8 @@ public final class Server {
             if (envelope.data.has(name) && value.isEmpty()) throw new ApiError(400,"invalid_claims");
             args.add(value);
         }
-        try (var query = prepare(db,"DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key",args.toArray());
+        args.add(text(envelope.data,"authenticatedApp"));
+        try (var query = prepare(db,"DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key",args.toArray());
              var row = query.executeQuery()) {
             if (!row.next()) throw new ApiError(400,"invalid_token");
             Map<String,Object> result = new LinkedHashMap<>();

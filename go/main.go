@@ -282,6 +282,7 @@ func bootstrapKey(privateText string, encoded string) ([]byte, error) {
 
 func (s *server) protect(r *http.Request, stage string, input payload, now int64) (envelope, payload, error) {
 	var key []byte
+	var credential string
 	id := input.text("id")
 	if stage == "init" {
 		id = input.text("generation")
@@ -302,11 +303,26 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 		}
 	} else if stage == "token" {
 		id = ""
-		provided, expected := sha(r.Header.Get("Authorization")), sha("Bearer "+s.secret)
+		auth := r.Header.Get("Authorization")
+		provided, expected := sha(auth), sha("Bearer "+s.secret)
+		serviceSecret := s.secret
 		if subtle.ConstantTimeCompare(provided[:], expected[:]) != 1 {
-			return envelope{}, nil, fail(401, "unauthorized")
+			appSecret, ok := strings.CutPrefix(auth, "Bearer dino_app_")
+			if !ok || !idPattern.MatchString(appSecret) {
+				return envelope{}, nil, fail(401, "unauthorized")
+			}
+			credential = hex.EncodeToString(provided[:])
+			var registered int
+			err := s.db.QueryRowContext(r.Context(), "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", credential).Scan(&registered)
+			if errors.Is(err, sql.ErrNoRows) {
+				return envelope{}, nil, fail(401, "unauthorized")
+			}
+			if err != nil {
+				return envelope{}, nil, err
+			}
+			serviceSecret = strings.TrimPrefix(auth, "Bearer ")
 		}
-		sum := sha("dino-token-v1|" + s.secret)
+		sum := sha("dino-token-v1|" + serviceSecret)
 		key = sum[:]
 	} else {
 		if !idPattern.MatchString(id) {
@@ -340,6 +356,8 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 	}
 	if stage == "init" {
 		data["generation"], _ = json.Marshal(id)
+	} else if stage == "token" {
+		data["authenticatedApp"], _ = json.Marshal(credential)
 	}
 	return envelope{id, stage, requestIV, key}, data, nil
 }
@@ -787,8 +805,9 @@ func (s *server) redeem(ctx context.Context, data payload, now int64) (map[strin
 		}
 		args = append(args, value)
 	}
+	args = append(args, data.text("authenticatedApp"))
 	var mode, origin, audience, purpose, siteKey string
-	err := s.db.QueryRowContext(ctx, "DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", args...).Scan(&mode, &origin, &audience, &purpose, &siteKey)
+	err := s.db.QueryRowContext(ctx, "DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", args...).Scan(&mode, &origin, &audience, &purpose, &siteKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fail(400, "invalid_token")
 	}

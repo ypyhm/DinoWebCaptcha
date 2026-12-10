@@ -7,13 +7,15 @@
 | `/api/init` | `site_key`、`purpose`、`mode`、可选 `allowed_modes`，以及逐项加密的 `items` | 选定的 `mode`、会话 ID、短期会话密钥、`mark`、`salt` 和 `work` |
 | `/api/puzzle`（出题） | `{"mark":"…","nonce":"…"}` | 题型、题图及显示参数 |
 | `/api/verify` | `{"answer":…,"mark":"…"}` | `{"token":"…"}` |
-| `/api/token` | `token` 及可选的预期声明，并带 `Authorization: Bearer <DINO_SECRET>` | `valid`、`site_key`、`purpose`、`mode`、`origin`、`audience` |
+| `/api/token` | `token` 及可选的预期声明，并带 `Authorization: Bearer <app_secret>` | `valid`、`site_key`、`purpose`、`mode`、`origin`、`audience` |
 
 ## 🧩 站点策略与智能验证
 
 管理服务 `POST /sites` 接受 `site_key`、`origin`、`audience`、`purposes` 和 `allowed_modes`。`origin` 必须为浏览器发送的标准 Origin，例如 `https://example.com`，末尾没有斜杠。`audience` 是业务服务标识。站点密钥可以公开，管理密钥和核销密钥留在服务端。未登记站点的本地开发实例提供 `default` 站点，`audience` 取当前 Origin，浏览器默认用途为 `verify`。登记首个站点后，仅允许已登记的站点密钥、来源和用途。
 
 默认 `mode` 为 `auto`，原有 `click` 参数也进入智能验证。可用题型为 `slider`、`slider-v2`、`curve`、`text` 和 `icon`。若浏览器传入 `allowed_modes`，其值必须为站点允许题型的非空子集。智能验证按最近五秒的服务请求数和来源信誉选择题型。明确指定的题型也须通过站点策略，并仍受风险和 PoW 约束。
+
+每个 Site Key 标识一个独立应用。同一 Origin 可登记多个应用；每个应用独立保存用途、受众和题型。首次保存会返回一次 `app_secret`。`GET /sites` 只返回应用策略及 `has_secret`。管理服务 `POST /sites/credential` 接受 `{"site_key":"…"}`，用于给旧应用启用独立密钥或为指定应用更换密钥。更换后旧密钥立即失效。
 
 ## 🌐 浏览器通信
 
@@ -49,9 +51,9 @@
 
 ## 🔑 服务端核销
 
-`/api/token` 是业务服务之间的接口，使用固定 AES-256-GCM 封包。封包 `v` 为 8，`id` 留空。密钥取 `SHA-256("dino-token-v1|" + DINO_SECRET)` 的原始 32 字节。请求 AAD 为 `dino-v8|token|request||`，响应 AAD 为 `dino-v8|token|response||<请求的 Base64 IV>`。见 [部署指南](DEPLOYMENT.md) 的核销示例。
+`/api/token` 是业务服务之间的接口，使用固定 AES-256-GCM 封包。封包 `v` 为 8，`id` 留空。将 `app_secret` 用作 Bearer 凭据，密钥取 `SHA-256("dino-token-v1|" + app_secret)` 的原始 32 字节。请求 AAD 为 `dino-v8|token|request||`，响应 AAD 为 `dino-v8|token|response||<请求的 Base64 IV>`。默认开发应用及尚未启用独立密钥的旧应用可以继续用 `DINO_SECRET` 核销。 [核销示例](DEPLOYMENT.md)
 
-核销请求可带任意组合的 `site_key`、`purpose`、`mode`、`origin`、`audience`。字段不匹配时返回 `invalid_token`，令牌仍可由正确的服务核销。成功响应始终包含五个绑定字段并原子消耗令牌。
+核销请求可带任意组合的 `site_key`、`purpose`、`mode`、`origin`、`audience`。指定应用的密钥只能核销该应用的令牌。应用归属或预期字段不匹配时返回 `invalid_token`，令牌仍可由正确的服务核销。成功响应始终包含五个绑定字段并原子消耗令牌。
 
 ## 🔄 Widget 换代
 

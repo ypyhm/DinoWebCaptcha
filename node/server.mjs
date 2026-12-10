@@ -112,11 +112,19 @@ function protectedRequest(stage, input, now, request) {
         return {id, key, data, wrap: result => seal(stage, id, key, input.iv, result)};
     }
     const id = stage === 'token' ? '' : sessionId(input);
-    if (stage === 'token' && !timingSafeEqual(sha(request.headers.authorization ?? ''), sha('Bearer ' + secret))) {
-        throw fail(401, 'unauthorized');
+    if (stage === 'token') {
+        const auth = request.headers.authorization ?? '';
+        const hash = sha(auth);
+        const legacy = timingSafeEqual(hash, sha('Bearer ' + secret));
+        const credential = legacy ? '' : hash.toString('hex');
+        if (!legacy && (!/^Bearer dino_app_[a-f0-9]{64}$/.test(auth) ||
+            !query('SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?', credential))) throw fail(401, 'unauthorized');
+        const key = sha('dino-token-v1|' + (legacy ? secret : auth.slice(7)));
+        const data = open(stage, id, key, input);
+        data.authenticatedApp = credential;
+        return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
     }
-    const key = stage === 'token' ? sha('dino-token-v1|' + secret) :
-        query('SELECT key FROM challenges WHERE id=? AND expires>?', id, now)?.key;
+    const key = query('SELECT key FROM challenges WHERE id=? AND expires>?', id, now)?.key;
     if (!key) throw fail(409, 'challenge_unavailable');
     const data = open(stage, id, key, input);
     return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
@@ -240,7 +248,7 @@ function redeem(data, now) {
     if (typeof data.token !== 'string' || !tokenPattern.test(data.token)) throw fail(400, 'invalid_token');
     const keys = ['mode','origin','audience','purpose','site_key'];
     if (keys.some(key => data[key] !== undefined && (typeof data[key] !== 'string' || !data[key]))) throw fail(400,'invalid_claims');
-    const scope = query("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", sha(data.token).toString('hex'), now, ...keys.map(key => data[key] ?? ''));
+    const scope = query("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", sha(data.token).toString('hex'), now, ...keys.map(key => data[key] ?? ''), data.authenticatedApp);
     if (!scope) throw fail(400,'invalid_token');
     return {valid:true,...scope};
 }

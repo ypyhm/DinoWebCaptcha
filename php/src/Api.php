@@ -185,8 +185,11 @@ final class Api
             if ($key === false) throw new ApiError('invalid_envelope', 400);
         } elseif ($stage === 'token') {
             $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
-            if (!hash_equals(hash('sha256', 'Bearer ' . $this->secret), hash('sha256', $auth))) throw new ApiError('unauthorized', 401);
-            $key = hash('sha256', 'dino-token-v1|' . $this->secret, true);
+            $authHash = hash('sha256', $auth);
+            $legacy = hash_equals(hash('sha256', 'Bearer ' . $this->secret), $authHash);
+            if (!$legacy && (!preg_match('/\ABearer dino_app_[a-f0-9]{64}\z/', $auth) ||
+                !$this->row('SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?', $authHash))) throw new ApiError('unauthorized', 401);
+            $key = hash('sha256', 'dino-token-v1|' . ($legacy ? $this->secret : substr($auth, 7)), true);
         } else {
             if (!self::isId($id)) throw new ApiError('invalid_id', 400);
             $row = $this->row('SELECT key FROM challenges WHERE id=? AND expires>?', $id, $this->now);
@@ -207,6 +210,7 @@ final class Api
         $request = is_string($plain) ? json_decode($plain, false, 16) : null;
         if (!$request instanceof stdClass) throw new ApiError('invalid_envelope', 400);
         if ($stage === 'init') $request->generation = $id;
+        if ($stage === 'token') $request->authenticatedApp = $legacy ? '' : $authHash;
         $this->wrap = static function (array $body) use ($key, $stage, $id, $requestIv): array {
             $iv = random_bytes(12);
             $context = "dino-v8|$stage|response|$id|$requestIv";

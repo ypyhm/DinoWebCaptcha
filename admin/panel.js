@@ -3,6 +3,7 @@
 const find = id => document.getElementById(id);
 const status = find('status');
 let secret = '';
+let sites = [];
 let previewUrls = [];
 const date = value => new Date(value * 1000).toLocaleString();
 const rotationFields = new Set(['rotation_minutes', 'lead_minutes', 'success_limit', 'grace_minutes']);
@@ -46,8 +47,9 @@ function clearPreviews() {
 
 async function load() {
     const currentSecret = secret;
-    const snapshot = await request('/settings');
+    const [snapshot, siteCatalog] = await Promise.all([request('/settings'), request('/sites')]);
     if (secret !== currentSecret) return;
+    renderSites(siteCatalog.sites);
     const {settings, backgrounds} = snapshot;
     for (const key of Object.keys(fields)) find(key).value = settings[key];
     find('obfuscation').value = settings.obfuscation;
@@ -113,6 +115,61 @@ function submit(form, action) {
         run(action).finally(() => { button.disabled = false; });
     };
 }
+
+const siteForm = find('site-form');
+const siteSelect = find('site-select');
+function showAppSecret(value = '', siteKey = '') {
+    find('app-secret').value = value;
+    find('app-secret-label').textContent = value ? `${siteKey} 的新密钥（仅显示一次）` : '';
+    find('app-secret-row').hidden = !value;
+}
+function renderSites(catalog, selected = siteSelect.value) {
+    sites = catalog;
+    siteSelect.replaceChildren(new Option('新建应用', ''), ...sites.map(site => new Option(site.site_key, site.site_key)));
+    siteSelect.value = sites.some(site => site.site_key === selected) ? selected : '';
+    const site = sites.find(entry => entry.site_key === siteSelect.value);
+    for (const name of ['site_key', 'origin', 'audience']) siteForm.elements[name].value = site?.[name] ?? '';
+    siteForm.elements.site_key.readOnly = !!site;
+    siteForm.elements.purposes.value = site ? JSON.parse(site.purposes).join(', ') : 'verify';
+    const modes = site ? JSON.parse(site.allowed_modes) : null;
+    for (const input of siteForm.querySelectorAll('[name="allowed_modes"]')) input.checked = !modes || modes.includes(input.value);
+    const rotate = find('app-rotate');
+    rotate.hidden = !site;
+    rotate.textContent = site?.has_secret ? '更换应用密钥' : '生成应用密钥';
+}
+siteSelect.onchange = () => {
+    showAppSecret();
+    renderSites(sites);
+};
+submit('site-form', async () => {
+    const currentSecret = secret;
+    const data = new FormData(siteForm);
+    const siteKey = data.get('site_key').trim();
+    const {app_secret} = await request('/sites', 'POST', JSON.stringify({site_key: siteKey,
+        origin: new URL(data.get('origin')).origin, audience: data.get('audience').trim(),
+        purposes: data.get('purposes').split(',').map(value => value.trim()).filter(Boolean),
+        allowed_modes: data.getAll('allowed_modes')}));
+    if (secret !== currentSecret) return;
+    showAppSecret(app_secret, siteKey);
+    const catalog = await request('/sites');
+    if (secret !== currentSecret) return;
+    renderSites(catalog.sites, siteKey);
+});
+find('app-rotate').onclick = () => {
+    const site = sites.find(entry => entry.site_key === siteSelect.value);
+    if (!site || (site.has_secret && !window.confirm('更换密钥后，旧密钥立即失效。继续？'))) return;
+    const button = find('app-rotate');
+    const currentSecret = secret;
+    button.disabled = true;
+    run(async () => {
+        const {app_secret} = await request('/sites/credential', 'POST', JSON.stringify({site_key: site.site_key}));
+        if (secret !== currentSecret) return;
+        showAppSecret(app_secret, site.site_key);
+        const {sites: catalog} = await request('/sites');
+        if (secret !== currentSecret) return;
+        renderSites(catalog, site.site_key);
+    }).finally(() => { button.disabled = false; });
+};
 submit('login', async () => {
     secret = find('secret').value;
     find('secret').value = '';
@@ -120,6 +177,8 @@ submit('login', async () => {
 });
 find('logout').onclick = () => {
     secret = '';
+    showAppSecret();
+    renderSites([]);
     clearPreviews();
     find('panel').hidden = true;
     find('logout').hidden = true;

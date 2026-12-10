@@ -105,6 +105,10 @@ CREATE TABLE IF NOT EXISTS challenge_scope (
   audience TEXT NOT NULL, expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS challenge_scope_expiry ON challenge_scope(expires);
+CREATE TABLE IF NOT EXISTS captcha_app_credentials (
+  site_key TEXT PRIMARY KEY REFERENCES captcha_sites(site_key),
+  auth_hash TEXT NOT NULL UNIQUE
+) STRICT;
 CREATE TABLE IF NOT EXISTS scoped_tokens (
   hash TEXT PRIMARY KEY, site_key TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT NOT NULL,
   audience TEXT NOT NULL, mode TEXT NOT NULL, expires INTEGER NOT NULL

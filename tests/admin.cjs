@@ -30,6 +30,20 @@ async function verify() {
         const base = 'http://127.0.0.1:' + port;
         const call = (path, method, body) => fetch(base + path, {method, body, headers: {Authorization: 'Bearer ' + secret}});
         assert.equal((await fetch(base + '/settings')).status, 401);
+        assert.equal((await fetch(base + '/sites/credential', {method: 'POST'})).status, 401);
+        const site = {site_key: 'checkout', origin: 'https://shop.example', audience: 'orders', purposes: ['pay'], allowed_modes: ['slider']};
+        const first = await (await call('/sites', 'POST', JSON.stringify(site))).json();
+        const second = await (await call('/sites', 'POST', JSON.stringify({...site, site_key: 'account', audience: 'users'}))).json();
+        assert.match(first.app_secret, /^dino_app_[a-f0-9]{64}$/);
+        assert.match(second.app_secret, /^dino_app_[a-f0-9]{64}$/);
+        assert.notEqual(first.app_secret, second.app_secret);
+        const sites = (await (await call('/sites', 'GET')).json()).sites;
+        assert.deepEqual(sites.map(site => [site.site_key, site.has_secret]), [['account', 1], ['checkout', 1]]);
+        assert.ok(sites.every(site => !('auth_hash' in site) && !('app_secret' in site)));
+        assert.equal((await (await call('/sites', 'POST', JSON.stringify(site))).json()).app_secret, undefined);
+        const rotated = await (await call('/sites/credential', 'POST', JSON.stringify({site_key: 'checkout'}))).json();
+        assert.match(rotated.app_secret, /^dino_app_[a-f0-9]{64}$/);
+        assert.notEqual(rotated.app_secret, first.app_secret);
         assert.equal((await call('/settings', 'POST', JSON.stringify({ipnet_enabled: 1}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({chunk_count: 2}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,

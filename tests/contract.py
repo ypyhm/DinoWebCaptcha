@@ -83,7 +83,7 @@ def layer(key, ident, index, context, iv, data, decrypt):
     return sealed[::2] + sealed[1::2] if variant & 4 else sealed
 
 
-def exchange(base, stage, data, session, expected=200, extra=None, client=None):
+def exchange(base, stage, data, session, expected=200, extra=None, client=None, app_secret=SECRET):
     ident, key = session
     iv = secrets.token_bytes(12)
     wire_iv = b64encode(iv).decode()
@@ -98,7 +98,7 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None):
     body = {"v": 8, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
     if client:
         body.update(generation=ident, client=client)
-    auth = "Bearer " + SECRET if stage == "token" else None
+    auth = "Bearer " + app_secret if stage == "token" else None
     status, result = request(base + "/api/" + stage, body, auth, extra)
     assert status == expected, (stage, status, result)
     if "iv" not in result:
@@ -387,10 +387,15 @@ def verify_contract(base, db):
     assert exchange(base, "puzzle", payload, session)["mode"] == "slider"
     assert "token" in correct_verify(session, gate)
 
+    checkout_secret = "dino_app_" + secrets.token_hex(32)
+    account_secret = "dino_app_" + secrets.token_hex(32)
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("DELETE FROM limits")
         storage.execute("DELETE FROM reputation")
         storage.execute("INSERT INTO captcha_sites VALUES(?,?,?,?,?)", ("checkout", base, "orders", '["pay"]', '["curve","icon"]'))
+        storage.execute("INSERT INTO captcha_sites VALUES(?,?,?,?,?)", ("account", base, "users", '["signin"]', '["slider"]'))
+        storage.executemany("INSERT INTO captcha_app_credentials VALUES(?,?)", ((name, sha256(("Bearer " + secret).encode()).hexdigest())
+                            for name, secret in (("checkout", checkout_secret), ("account", account_secret))))
     site = {"site_key": "checkout", "purpose": "pay"}
     assert init_for("auto", active, 403)["error"] == "site_not_allowed"
     assert init_for("auto", active, 403, {"Origin": "https://wrong.example"}, **site)["error"] == "site_not_allowed"
@@ -400,6 +405,21 @@ def verify_contract(base, db):
         storage.execute("INSERT OR REPLACE INTO request_load VALUES(?,500)", (int(time.time()),))
     gate = init_for("auto", active, **site)
     assert gate["work"] >= 40000 and gate["mode"] == "icon"
+    session = gate["id"], b64decode(gate["key"])
+    get_board(gate, session)
+    token = correct_verify(session, gate)
+    account = "", sha256(("dino-token-v1|" + account_secret).encode()).digest()
+    assert exchange(base, "token", token, account, 400, app_secret=account_secret)["error"] == "invalid_token"
+    assert exchange(base, "token", token, service, 400)["error"] == "invalid_token"
+    replacement_secret = "dino_app_" + secrets.token_hex(32)
+    with closing(sqlite3.connect(db)) as storage, storage:
+        storage.execute("UPDATE captcha_app_credentials SET auth_hash=? WHERE site_key='checkout'", (sha256(("Bearer " + replacement_secret).encode()).hexdigest(),))
+    old_checkout = "", sha256(("dino-token-v1|" + checkout_secret).encode()).digest()
+    assert exchange(base, "token", token, old_checkout, 401, app_secret=checkout_secret)["error"] == "unauthorized"
+    checkout = "", sha256(("dino-token-v1|" + replacement_secret).encode()).digest()
+    claims = exchange(base, "token", token, checkout, app_secret=replacement_secret)
+    assert claims == {"valid": True, "mode":"icon", "site_key":"checkout", "purpose":"pay", "origin":base, "audience":"orders"}
+    assert exchange(base, "token", token, checkout, 400, app_secret=replacement_secret)["error"] == "invalid_token"
 
 
 def main():

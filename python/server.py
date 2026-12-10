@@ -128,9 +128,12 @@ def protect(db, stage, data, now, auth):
             raise ApiError(400, "invalid_envelope") from None
     elif stage == "token":
         challenge_id = ""
-        if not compare_digest(digest(auth), digest("Bearer " + SECRET)):
+        auth_hash = digest(auth)
+        legacy = compare_digest(auth_hash, digest("Bearer " + SECRET))
+        if not legacy and (not re.fullmatch(r"Bearer dino_app_[a-f0-9]{64}", auth) or not db.execute(
+                "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", (auth_hash,)).fetchone()):
             raise ApiError(401, "unauthorized")
-        key = sha256(("dino-token-v1|" + SECRET).encode()).digest()
+        key = sha256(("dino-token-v1|" + (SECRET if legacy else auth[7:])).encode()).digest()
     else:
         challenge_id = identifier(data.get("id"))
         row = db.execute("SELECT key FROM challenges WHERE id=? AND expires>?", (challenge_id, now)).fetchone()
@@ -140,6 +143,8 @@ def protect(db, stage, data, now, auth):
     clear = open_envelope(stage, challenge_id, key, data)
     if stage == "init":
         clear["generation"] = challenge_id
+    elif stage == "token":
+        clear["authenticatedApp"] = "" if legacy else auth_hash
 
     def wrap(result):
         nonce = token_bytes(12)
@@ -298,7 +303,7 @@ def redeem(db, data, now, _challenge_id):
     names = ("mode", "origin", "audience", "purpose", "site_key")
     if any(name in data and (not isinstance(data[name], str) or not data[name]) for name in names):
         raise ApiError(400, "invalid_claims")
-    scope = db.execute("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", (digest(token), now, *(data.get(name, "") for name in names))).fetchone()
+    scope = db.execute("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", (digest(token), now, *(data.get(name, "") for name in names), data["authenticatedApp"])).fetchone()
     if scope is None:
         raise ApiError(400,"invalid_token")
     return {"valid": True, **dict(scope)}

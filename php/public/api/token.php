@@ -10,7 +10,8 @@ Api::serve('token', static function (Api $api, object $request): array {
         if (property_exists($request,$name) && (!is_string($request->$name) || $request->$name === '')) throw new ApiError('invalid_claims',400);
         $claims[] = $request->$name ?? '';
     }
-    $scope = $api->row("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) RETURNING mode,origin,audience,purpose,site_key", hash('sha256',$token),$api->now,...$claims);
+    $claims[] = $request->authenticatedApp;
+    $scope = $api->row("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", hash('sha256',$token),$api->now,...$claims);
     if (!$scope) throw new ApiError('invalid_token',400);
     return ['valid' => true] + $scope;
 });

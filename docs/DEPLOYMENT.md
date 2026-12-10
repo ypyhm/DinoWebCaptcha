@@ -3,7 +3,7 @@
 ## 📦 准备生产环境
 
 1. 选择一个后端。将仓库放在业务站点的公开目录之外，数据库和密钥仅供服务进程读取。
-2. 生成并保存 `DINO_SECRET`。同一个服务实例的所有 worker 与业务核销端使用相同密钥。
+2. 生成并保存 `DINO_SECRET`。同一个服务实例的所有后端进程使用同一部署密钥，生产业务核销端各自使用其应用密钥。
 3. 用 `DINO_DB` 设置本机持久磁盘上的 SQLite 文件绝对路径。服务账户必须能写入数据库所在目录。SQLite 会在同目录创建 WAL 文件。
 4. 将接口和 Widget 接到业务站点的同一 HTTPS 源。默认每个 IP 每分钟最多 90 个浏览器接口请求。初始化最多 45 次，取题最多 24 次，提交最多 24 次。指纹出题每分钟限 120 个权重点，环境风险信号可增加单次权重。保留反向代理真实地址。
 
@@ -13,7 +13,7 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `DINO_SECRET` | 必填。至少 32 字节，用于业务核销认证和限流标识 |
+| `DINO_SECRET` | 必填。至少 32 字节，用于限流标识与未迁移应用的核销 |
 | `DINO_DB` | 可选。SQLite 文件路径，默认位于仓库或当前工作目录下的 `var/` |
 | `HOST` / `PORT` | Node.js、Python、Java 和 Go 后端的监听地址和端口 |
 | `DINO_NODE` | 可选。动态构建器和 HashWX 校验器使用的 Node.js 可执行文件绝对路径 |
@@ -25,7 +25,7 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 
 ## 🌐 登记生产站点
 
-在管理服务所在机器登记站点。`origin` 使用业务页面地址的标准 Origin，`audience` 使用业务系统标识。登记首个站点前测试页可使用默认站点。登记后为现有接入补齐各自的站点密钥和用途。
+在管理后台打开「应用管理」，给每个业务应用设置不同的 Site Key。同一个 Origin 可以托管多个应用。`origin` 使用业务页面地址的标准 Origin，`audience` 使用业务系统标识。首次保存后，将一次性显示的 `app_secret` 保存到相应业务后端的密钥存储。也可以从管理服务所在机器调用接口。
 
 ```sh
 curl -fsS http://127.0.0.1:8090/sites \
@@ -33,6 +33,8 @@ curl -fsS http://127.0.0.1:8090/sites \
   -H 'Content-Type: application/json' \
   --data '{"site_key":"signup-web","origin":"https://example.com","audience":"accounts","purposes":["signup"],"allowed_modes":["slider","slider-v2","curve","text","icon"]}'
 ```
+
+迁移已登记的应用时，先更新所有接收核销请求的后端并让同一实例使用更新后的 SQLite 表结构。点击该应用的「生成应用密钥」，并将返回的密钥配置到对应业务服务。其他旧应用可以独立迁移。更换密钥后，已经签发且仍有效的令牌由同一应用的新密钥核销。
 
 ## 🔄 升级至通信协议 v8
 
@@ -51,7 +53,7 @@ curl -fsS http://127.0.0.1:8090/sites \
 | `reputation` | 短期来源和设备信誉分 |
 | `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v8` | JS 代、分块、跨进程构建锁与代际私钥 |
 | `limits`、`ip_regions`、`backgrounds` | 限流计数、地区查询队列和缓存、题图背景 |
-| `captcha_sites`、`challenge_scope`、`scoped_tokens` | 站点策略、挑战绑定和可一次核销的业务令牌 |
+| `captcha_sites`、`captcha_app_credentials`、`challenge_scope`、`scoped_tokens` | 应用策略、核销密钥摘要、挑战绑定和一次性令牌 |
 | `request_load`、`challenge_timing`、`widget_limits` | 短窗负载、发题时间、资源请求和代际配额 |
 
 首次安装可以直接启动服务，由后端建表。需要预先初始化时，从仓库根目录执行以下命令。使用 SQLite 3.37 或更新版本。
@@ -235,7 +237,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 def redeem(url, token):
-    secret = os.environ["DINO_SECRET"]
+    secret = os.environ["DINO_APP_SECRET"]
     key = hashlib.sha256(("dino-token-v1|" + secret).encode()).digest()
     aead = AESGCM(key)
     nonce = os.urandom(12)

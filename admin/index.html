@@ -22,6 +22,8 @@ button:disabled{opacity:.5;cursor:wait}
 .fields{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
 .fields label{justify-content:space-between} .fields input{width:5.5rem}
 #status:not(:empty){margin:.75rem 0;padding:.55rem .75rem;background:#e4eef9;border-radius:.3rem;white-space:pre-wrap}
+#app-secret{width:min(100%,38rem);font-family:monospace}
+#app-secret-row{margin-top:.75rem}
 #backgrounds{list-style:none;padding:0;display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
 #backgrounds li{padding:.65rem;border:1px solid #d3deea;border-radius:.35rem}
 #backgrounds img{width:100%;height:auto;display:block;border-radius:.25rem;margin:.4rem 0}
@@ -32,6 +34,23 @@ button:disabled{opacity:.5;cursor:wait}
 <form id="login"><label>管理密钥 <input type="password" id="secret" required autocomplete="current-password"></label><button>读取配置</button></form>
 <p id="status" role="status"></p>
 <div id="panel" hidden>
+<section><h2>应用管理</h2>
+<form id="site-form">
+<label>已登记应用 <select id="site-select"><option value="">新建应用</option></select></label>
+<label>Site Key <input name="site_key" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}" placeholder="signup-web"></label>
+<label>页面 Origin <input name="origin" type="url" required maxlength="256" placeholder="https://example.com"></label>
+<label>业务受众 <input name="audience" required maxlength="256" placeholder="accounts"></label>
+<label>验证用途（逗号分隔） <input name="purposes" required value="verify"></label>
+<fieldset><legend>允许题型</legend>
+<label><input type="checkbox" name="allowed_modes" value="slider" checked>滑块</label>
+<label><input type="checkbox" name="allowed_modes" value="slider-v2" checked>弧形滑块</label>
+<label><input type="checkbox" name="allowed_modes" value="curve" checked>曲线</label>
+<label><input type="checkbox" name="allowed_modes" value="text" checked>文字点选</label>
+<label><input type="checkbox" name="allowed_modes" value="icon" checked>图标点选</label></fieldset>
+<div class="actions"><button type="submit">保存应用</button><button id="app-rotate" type="button" hidden>生成应用密钥</button></div>
+</form>
+<label id="app-secret-row" hidden><span id="app-secret-label"></span> <input id="app-secret" readonly autocomplete="off" spellcheck="false"></label>
+</section>
 <section><h2>JS 换代</h2>
 <p id="generation" aria-live="polite"></p>
 <div class="actions"><button id="rotate" type="button">立即换代</button><button id="refresh" type="button">刷新状态</button></div>

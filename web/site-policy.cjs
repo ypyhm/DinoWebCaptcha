@@ -1,5 +1,7 @@
 'use strict';
 
+const {createHash, randomBytes} = require('node:crypto');
+
 const modes = ['slider', 'slider-v2', 'curve', 'text', 'icon'];
 const name = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/;
 const fail = (status, message) => Object.assign(new Error(message), {status});
@@ -43,6 +45,7 @@ function sitePolicy(db, input, reputationSubject) {
 }
 
 function putSite(db, input) {
+    if (!input || typeof input !== 'object') throw fail(400, 'invalid_site_context');
     const origin = canonicalOrigin(input.origin);
     const {site_key: key, audience, purposes, allowed_modes: allowed} = input;
     if (!origin || !validName(key) || typeof audience !== 'string' || !audience || audience.length > 256 ||
@@ -50,8 +53,28 @@ function putSite(db, input) {
         !Array.isArray(allowed) || !allowed.length || allowed.length > modes.length || !allowed.every(mode => modes.includes(mode))) {
         throw fail(400, 'invalid_site_context');
     }
-    db.prepare(`INSERT INTO captcha_sites VALUES(?,?,?,?,?)
-        ON CONFLICT(site_key) DO UPDATE SET origin=excluded.origin,audience=excluded.audience,
-        purposes=excluded.purposes,allowed_modes=excluded.allowed_modes`).run(key,origin,audience,JSON.stringify(purposes),JSON.stringify(allowed));
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        const existing = db.prepare('SELECT 1 FROM captcha_sites WHERE site_key=?').get(key);
+        db.prepare(`INSERT INTO captcha_sites VALUES(?,?,?,?,?)
+            ON CONFLICT(site_key) DO UPDATE SET origin=excluded.origin,audience=excluded.audience,
+            purposes=excluded.purposes,allowed_modes=excluded.allowed_modes`).run(key,origin,audience,JSON.stringify(purposes),JSON.stringify(allowed));
+        const secret = existing ? undefined : rotateAppSecret(db, key);
+        db.exec('COMMIT');
+        return secret;
+    } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+    }
 }
-module.exports = {sitePolicy, putSite};
+
+function rotateAppSecret(db, key) {
+    if (!validName(key) || !db.prepare('SELECT 1 FROM captcha_sites WHERE site_key=?').get(key)) throw fail(404, 'site_not_found');
+    const secret = 'dino_app_' + randomBytes(32).toString('hex');
+    const hash = createHash('sha256').update('Bearer ' + secret).digest('hex');
+    db.prepare(`INSERT INTO captcha_app_credentials VALUES(?,?)
+        ON CONFLICT(site_key) DO UPDATE SET auth_hash=excluded.auth_hash`).run(key, hash);
+    return secret;
+}
+
+module.exports = {sitePolicy, putSite, rotateAppSecret};
