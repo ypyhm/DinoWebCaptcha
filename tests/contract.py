@@ -175,7 +175,7 @@ def verify_contract(base, db):
     def pixel(x, y):
         return (x % 150 + 40, y + 30, 45)
 
-    def top_left(encoded):
+    def png_rows(encoded):
         png = b64decode(encoded)
         chunks = []
         offset = 8
@@ -184,7 +184,10 @@ def verify_contract(base, db):
             if png[offset + 4:offset + 8] == b"IDAT":
                 chunks.append(png[offset + 8:offset + 8 + size])
             offset += size + 12
-        return tuple(zlib.decompress(b"".join(chunks))[1:4])
+        return zlib.decompress(b"".join(chunks))
+
+    def top_left(encoded):
+        return tuple(png_rows(encoded)[1:4])
 
     with closing(sqlite3.connect(db)) as storage, storage:
         source = bytes(channel for y in range(150) for x in range(300) for channel in pixel(x, y))
@@ -288,6 +291,20 @@ def verify_contract(base, db):
             assert len(set(board["prompt"])) == len(expected)
             assert all(30 <= point["x"] < 270 and 30 <= point["y"] < 120 for point in expected)
             assert all((a["x"]-b["x"])**2 + (a["y"]-b["y"])**2 >= 51**2 for i,a in enumerate(expected) for b in expected[i+1:])
+            hint_width = 52 * len(expected) + 16
+            hint = b64decode(board["hint_strip"])
+            assert int.from_bytes(hint[16:20], "big") == hint_width and int.from_bytes(hint[20:24], "big") == 52
+            stride = 1 + hint_width * 3
+            pixels = png_rows(board["hint_strip"])
+            for y in range(52):
+                row = pixels[y * stride + 1:(y + 1) * stride]
+                if y < 3 or y >= 49:
+                    assert row == b"\xff" * (hint_width * 3)
+                else:
+                    assert row[:24] == row[-24:] == b"\xff" * 24
+            for index in range(len(expected)):
+                left = 1 + 3 * (8 + index * 52)
+                assert any(pixels[y * stride + left:y * stride + left + 156] != b"\xff" * 156 for y in range(3, 49))
         answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
                   if mode == "icon" else expected)
         if mode == "text":

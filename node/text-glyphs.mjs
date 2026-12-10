@@ -4,9 +4,8 @@ import { PNG } from 'pngjs';
 
 const metadata = JSON.parse(readFileSync(new URL('../shared/text-glyphs.json', import.meta.url), 'utf8'));
 const size = metadata.size;
-const width = 300;
-const height = 150;
-const reach = 29;
+export const textHintCell = 52;
+export const textHintInset = 8;
 const palette = [[27, 51, 85], [69, 38, 96], [27, 72, 61], [105, 47, 32]];
 const custom = process.env.DINO_GLYPHS;
 const atlas = custom ? bitmapAtlas(JSON.parse(readFileSync(custom, 'utf8'))) : {
@@ -75,9 +74,11 @@ function opacity(glyph, x, y) {
     return (upper * (1 - row) + lower * row) / 255;
 }
 
-export function renderTextGlyphs(letters, positions, background) {
+export function renderTextGlyphs(letters, positions, background, {width = 300, height = 150, hint = false} = {}) {
+    const reach = hint ? 23 : 29;
+    const distortion = hint ? 0.45 : 1;
     const families = shuffle(Array.from({length: atlas.families}, (_, index) => index));
-    const outline = new Set(shuffle(letters.map((_, index) => index)).slice(0, randomInt(2, 4)));
+    const outline = new Set(hint ? [] : shuffle(letters.map((_, index) => index)).slice(0, randomInt(2, 4)));
     const glyphs = letters.map((letter, index) => {
         const angle = randomInt(-23, 24) * Math.PI / 180;
         const shear = randomInt(-12, 13) / 100;
@@ -87,10 +88,10 @@ export function renderTextGlyphs(letters, positions, background) {
         const wave = (coordinate, phase, amplitude) => amplitude * (Math.sin(coordinate / frequency + phase) - Math.sin(phase));
         const warpX = Array.from({length: reach * 2 + 1}, (_, y) => {
             const v = y - reach;
-            return wave(v, xPhase, amplitudeX) + shear * v;
+            return distortion * (wave(v, xPhase, amplitudeX) + shear * v);
         });
-        const warpY = Array.from({length: reach * 2 + 1}, (_, x) => wave(x - reach, yPhase, amplitudeY));
-        const scale = randomInt(91, 107) / 100;
+        const warpY = Array.from({length: reach * 2 + 1}, (_, x) => distortion * wave(x - reach, yPhase, amplitudeY));
+        const scale = (hint ? 0.55 : 1) * randomInt(91, 107) / 100;
         return {cos: Math.cos(angle) / scale, sin: Math.sin(angle) / scale, warpX, warpY,
             top: families[index % families.length] * size, left: textCharacters.indexOf(letter) * size,
             channel: outline.has(index) ? 3 : 0, ink: palette[randomInt(palette.length)]};

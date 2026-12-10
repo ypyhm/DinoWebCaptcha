@@ -222,10 +222,17 @@
             background.src = 'data:image/png;base64,' + board.image;
             const piece = board.piece ? new Image() : null;
             if (piece) piece.src = 'data:image/png;base64,' + board.piece;
-            await Promise.all(piece ? [background.decode(), piece.decode()] : [background.decode()]);
+            const hint = board.mode === 'text' && board.hint_strip ? new Image() : null;
+            if (hint) {
+                hint.alt = board.prompt.join('、');
+                hint.style.cssText = 'display:block;max-width:100%;height:auto;border-radius:4px';
+                hint.src = 'data:image/png;base64,' + board.hint_strip;
+            }
+            await Promise.all([background, piece, hint].filter(Boolean).map(image => image.decode()));
             signal.throwIfAborted();
             const finishedPiece = piece ? this.__MN_finishPuzzlePiece__(piece) : null;
             context.imageSmoothingQuality = 'high';
+            if (hint) container.append(hint);
             container.append(canvas);
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
@@ -336,7 +343,8 @@
                         } catch (err) { error(err.message); }
                     }
                     const answer = await methods.__MN_render__(board, panel, signal);
-                    status.textContent = instructions[board.mode] + (board.prompt ? '「' + board.prompt.join('、') + '」' : '');
+                    const hasHint = board.mode === 'text' && board.hint_strip;
+                    status.textContent = instructions[board.mode] + (board.prompt && !hasHint ? '「' + board.prompt.join('、') + '」' : '');
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();
                         if (value === null) return;

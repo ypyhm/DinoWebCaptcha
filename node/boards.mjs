@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
-import { placeTextGlyphs, renderTextGlyphs, textCharacters } from './text-glyphs.mjs';
+import { placeTextGlyphs, renderTextGlyphs, textCharacters, textHintCell, textHintInset } from './text-glyphs.mjs';
 
 const masks = JSON.parse(readFileSync(new URL('../shared/slider-masks.json', import.meta.url)));
 const iconNames = JSON.parse(readFileSync(new URL('../shared/icon-names.json', import.meta.url)));
@@ -113,7 +113,13 @@ export function makeBoard(mode, rgb, scatter = 0) {
         const targets = Array.from({length: randomInt(3, 5)}, () => order.splice(randomInt(order.length), 1)[0]);
         const positions = placeTextGlyphs(count);
         const image = png(W, H, renderTextGlyphs(letters, positions, texture));
-        return [{image, prompt: targets.map(index => letters[index])}, targets.map(index => positions[index])];
+        const prompt = targets.map(index => letters[index]);
+        const hintWidth = prompt.length * textHintCell + textHintInset * 2;
+        const hintCenter = textHintCell / 2;
+        const hintPositions = prompt.map((_, index) => ({x: textHintInset + index * textHintCell + hintCenter, y: hintCenter}));
+        const hint = renderTextGlyphs(prompt, hintPositions, () => [255, 255, 255],
+            {width: hintWidth, height: textHintCell, hint: true});
+        return [{image, prompt, hint_strip: png(hintWidth, textHintCell, hint)}, targets.map(index => positions[index])];
     }
     const available = Object.keys(iconNames);
     const letters = Array.from({length: 8}, () => available.splice(randomInt(available.length), 1)[0]);
