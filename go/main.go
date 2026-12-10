@@ -924,6 +924,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status, bytes, err := requestPow(r.Context(), "bundle", url.Values{
 			"generation": {part[1]}, "salt": {r.Header.Get("X-Dino-Salt")},
 			"nonce": {r.Header.Get("X-Dino-Nonce")}, "algorithm": {r.Header.Get("X-Dino-Pow")}, "ip": {s.requestAddress(r)},
+			"format": {r.Header.Get("X-Dino-Format")},
 		})
 		if err != nil {
 			writeJSON(w, 503, map[string]any{"error": "unavailable"})

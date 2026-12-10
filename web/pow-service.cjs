@@ -34,7 +34,7 @@ const server = createServer(async (request, response) => {
         if (url.pathname === '/bundle' && db) {
             const query = url.searchParams;
             const result = delivery(db, query.get('generation') ?? '', query.get('salt') ?? '',
-                query.get('nonce') ?? '', query.get('algorithm') ?? '', query.get('ip') || '127.0.0.1');
+                query.get('nonce') ?? '', query.get('algorithm') ?? '', query.get('ip') || '127.0.0.1', query.get('format') ?? '');
             return reply(response, result.status, result.body);
         }
         if (url.pathname === '/loader' && db) {

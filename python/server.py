@@ -383,7 +383,8 @@ def process(environ):
     part = re.fullmatch(r"/widget-chunks/([a-f0-9]{16})/bundle", path)
     if part and method == "GET":
         status, body = pow_request("bundle", generation=part[1], salt=environ.get("HTTP_X_DINO_SALT", ""),
-                                   nonce=environ.get("HTTP_X_DINO_NONCE", ""), algorithm=environ.get("HTTP_X_DINO_POW", ""), ip=resource_address(environ))
+                                   nonce=environ.get("HTTP_X_DINO_NONCE", ""), algorithm=environ.get("HTTP_X_DINO_POW", ""),
+                                   ip=resource_address(environ), format=environ.get("HTTP_X_DINO_FORMAT", ""))
         return encode(body), status, "application/json; charset=utf-8", ()
     if path == "/load.js" and method == "GET":
         status, body = pow_request("loader", raw=True)

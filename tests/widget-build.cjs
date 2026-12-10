@@ -8,7 +8,7 @@ const {targetBytes} = require('../web/size-profile.json');
 const root = join(__dirname, '../var/widget-build');
 const asset = readFileSync(join(root, 'load.js'), 'utf8');
 assert.match(asset, /^\/\*! DinoWebCaptcha .*Copyright/);
-const manifest = /\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}"\}/.exec(asset);
+const manifest = /\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}","format":"f[a-f0-9]{24}"\}/.exec(asset);
 assert.ok(manifest);
 assert.doesNotMatch(asset, /\/\* Size alignment|[ \t]{1000,}/);
 const {key, blocks, generation} = JSON.parse(manifest[0]);

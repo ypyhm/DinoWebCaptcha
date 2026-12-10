@@ -17,7 +17,7 @@ try {
     if ($ip === getenv('DINO_TRUSTED_PROXY') && filter_var($_SERVER['HTTP_X_REAL_IP'] ?? '',FILTER_VALIDATE_IP)) $ip = $_SERVER['HTTP_X_REAL_IP'];
     [$status, $body] = Api::powRequest('bundle', ['generation' => $ids[1],
         'salt' => $_SERVER['HTTP_X_DINO_SALT'] ?? '', 'nonce' => $_SERVER['HTTP_X_DINO_NONCE'] ?? '',
-        'algorithm' => $_SERVER['HTTP_X_DINO_POW'] ?? '', 'ip' => $ip]);
+        'algorithm' => $_SERVER['HTTP_X_DINO_POW'] ?? '', 'ip' => $ip, 'format' => $_SERVER['HTTP_X_DINO_FORMAT'] ?? '']);
     http_response_code($status);
     echo $body;
 } catch (Throwable $error) {

@@ -653,7 +653,8 @@ public final class Server {
                     String salt = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Salt"), "");
                     String nonce = Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Nonce"), "");
                     var delivery = requestPow("bundle", Map.of("generation",chunk.group(1),"salt",salt,"nonce",nonce,"ip",resourceAddress(exchange),
-                            "algorithm",Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Pow"),"")));
+                            "algorithm",Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Pow"),""),
+                            "format",Objects.toString(exchange.getRequestHeaders().getFirst("X-Dino-Format"),"")));
                     send(exchange, delivery.statusCode(), "application/json", delivery.body());
                     return;
                 }

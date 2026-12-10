@@ -57,6 +57,9 @@ test('background worker rotates without a widget request', {timeout: 90000}, asy
         while (active.get()?.id === first.id && Date.now() < end && worker.exitCode === null) await delay(200);
         assert.notEqual(active.get()?.id, first.id);
         assert.equal(active.get().successes, 0);
+        const formatFor = db.prepare('SELECT format FROM widget_wire_formats WHERE generation=?');
+        assert.match(formatFor.get(first.id).format, /^f[a-f0-9]{24}$/);
+        assert.notEqual(formatFor.get(active.get().id).format, formatFor.get(first.id).format);
         assert.ok(db.prepare('SELECT retired FROM js_generations WHERE id=?').get(first.id).retired > now());
         assert.ok(db.prepare('SELECT count(*) n FROM protected_widget_chunks_v8 WHERE generation=?').get(first.id).n > 0);
     } finally {

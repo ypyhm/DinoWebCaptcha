@@ -53,6 +53,7 @@ function renderMessageCodec(generation) {
 }
 
 function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'original', options = {}) {
+    const format = 'f' + randomBytes(12).toString('hex');
     const {publicKey, privateKey} = generateKeyPairSync('ec', {
         namedCurve: 'prime256v1', publicKeyEncoding: {format: 'der', type: 'spki'},
         privateKeyEncoding: {format: 'pem', type: 'pkcs8'},
@@ -110,10 +111,10 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
     const marker = /\bDINO_WIDGET_GENERATION\b/g;
     if ((compiled.match(marker) || []).length !== 1) throw new Error('Invalid widget loader');
     const output = notice + '\n' +
-        compiled.replace(marker, () => JSON.stringify({key: seed.toString('hex'), blocks, generation})) + '\n';
+        compiled.replace(marker, () => JSON.stringify({key: seed.toString('hex'), blocks, generation, format})) + '\n';
     const size = Object.values(chunks).reduce((total, chunk) => total + Buffer.byteLength(chunk), Buffer.byteLength(output));
     if (size > targetBytes) throw new Error(`The loader and JS chunks exceed ${targetBytes} bytes in total`);
-    return {output, chunks, generation, count, size, privateKey};
+    return {output, chunks, generation, format, count, size, privateKey};
 }
 
 if (require.main === module) {

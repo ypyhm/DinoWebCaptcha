@@ -124,46 +124,51 @@ def verify_contract(base, db):
     def widget():
         status, js = request(base + "/load.js")
         assert status == 200 and 1000 < len(js) and b"widget.src.js" in js, (status, type(js))
-        manifest = json.loads(re.search(rb'\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}"\}', js).group(0))
+        manifest = json.loads(re.search(rb'\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}","format":"f[a-f0-9]{24}"\}', js).group(0))
         gen = manifest["generation"]
+        wire_format = manifest["format"]
+        format_header = {"X-Dino-Format": wire_format}
         assert 3 <= len(manifest["blocks"]) <= 5
         assert all(set(block) == {"id", "hash"} for block in manifest["blocks"])
         assert js.startswith(b"/*! DinoWebCaptcha | Copyright")
         total = len(js)
         url = f"{base}/widget-chunks/{gen}/bundle"
-        status, gate = request(url)
-        assert status == 428 and "chunks" not in gate
-        assert request(url, extra={"X-Dino-Salt": "0" * 64, "X-Dino-Nonce": "0"})[0] == 403
+        status, gate = request(url, extra=format_header)
+        assert status == 428 and wire_format not in gate
+        assert request(url, extra={**format_header, "X-Dino-Salt": "0" * 64, "X-Dino-Nonce": "0"})[0] == 403
         nonce = subprocess.check_output([os.environ.get("DINO_NODE") or "node", str(ROOT / "tests/hashwx-fixture.cjs"),
                                          gate["salt"], str(gate["work"]), "1"], cwd=ROOT, timeout=30, text=True).strip()
-        headers = {"X-Dino-Salt": gate["salt"], "X-Dino-Nonce": nonce}
+        headers = {**format_header, "X-Dino-Salt": gate["salt"], "X-Dino-Nonce": nonce}
+        assert request(url, extra={**headers, "X-Dino-Format": "f" + "0" * 24}) == (426, {"error": "resource_format_mismatch"})
         status, bundle = request(url, extra=headers)
         assert status == 200
         assert request(url, extra=headers)[0] == 403
-        assert len(bundle["chunks"]) == len(manifest["blocks"])
+        assert list(bundle) == [wire_format]
+        assert len(bundle[wire_format]) == len(manifest["blocks"])
         for block in manifest["blocks"]:
-            part = bundle["chunks"][block["id"]]
+            part = bundle[wire_format][block["id"]]
             assert re.fullmatch(r'/\*! DinoWebCaptcha [^\n]*\*/\n"use strict";\n"[A-Za-z0-9+/]+={0,2}";\n', part)
             total += len(part.encode())
         assert total <= 200000, total
         assert request(f"{base}/widget-chunks/{gen}/{manifest['blocks'][0]['id']}.js")[0] == 404
-        return gen, url
+        return gen, url, wire_format
 
-    generation, old_chunks = widget()
+    generation, old_chunks, old_format = widget()
+    old_headers = {"X-Dino-Format": old_format}
     assert widget()[0] == generation
-    status, fallback_gate = request(old_chunks, extra={"X-Dino-Pow": "sha256"})
+    status, fallback_gate = request(old_chunks, extra={**old_headers, "X-Dino-Pow": "sha256"})
     assert status == 428 and fallback_gate["salt"].startswith("s")
-    headers = {"X-Dino-Salt": fallback_gate["salt"], "X-Dino-Nonce": sha256_nonce(fallback_gate)}
+    headers = {**old_headers, "X-Dino-Salt": fallback_gate["salt"], "X-Dino-Nonce": sha256_nonce(fallback_gate)}
     assert request(old_chunks, extra=headers)[0] == 200
     assert request(old_chunks, extra=headers)[0] == 403
-    status, pending = request(old_chunks, extra={"X-Dino-Pow": "sha256"})
+    status, pending = request(old_chunks, extra={**old_headers, "X-Dino-Pow": "sha256"})
     assert status == 428
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("UPDATE pow_compatibility SET sha256_compat=0")
-    assert request(old_chunks, extra={"X-Dino-Pow": "sha256"}) == (403, {"error": "browser_update_required"})
-    pending_headers = {"X-Dino-Salt": pending["salt"], "X-Dino-Nonce": sha256_nonce(pending)}
+    assert request(old_chunks, extra={**old_headers, "X-Dino-Pow": "sha256"}) == (403, {"error": "browser_update_required"})
+    pending_headers = {**old_headers, "X-Dino-Salt": pending["salt"], "X-Dino-Nonce": sha256_nonce(pending)}
     assert request(old_chunks, extra=pending_headers) == (403, {"error": "browser_update_required"})
-    assert request(old_chunks)[0] == 428
+    assert request(old_chunks, extra=old_headers)[0] == 428
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("UPDATE pow_compatibility SET sha256_compat=1")
 
@@ -322,9 +327,10 @@ def verify_contract(base, db):
     _, proof = get_board(init, session)
     assert widget()[0] == generation
     correct_verify(session, proof)
-    replacement, replacement_chunks = rotated(generation)
-    assert replacement != generation
-    assert request(old_chunks)[0] == 428
+    replacement, replacement_chunks, replacement_format = rotated(generation)
+    assert replacement != generation and replacement_format != old_format
+    assert request(old_chunks, extra=old_headers)[0] == 428
+    assert request(old_chunks, extra={"X-Dino-Format": replacement_format})[0] == 426
     assert init_for("click", generation)["id"].startswith(generation)
     with closing(sqlite3.connect(db)) as storage, storage:
         assert storage.execute("SELECT successes FROM js_generations WHERE id=?", (generation,)).fetchone()[0] == 500
@@ -335,8 +341,8 @@ def verify_contract(base, db):
         storage.execute("UPDATE js_generations SET retired=? WHERE id=?", (int(time.time()) - 1, replacement))
         storage.execute("UPDATE configuration SET outside_limit=1")
     assert init_for("click", replacement, 409)["error"] == "generation_expired"
-    assert request(replacement_chunks)[0] == 404
-    active, _ = widget()
+    assert request(replacement_chunks, extra={"X-Dino-Format": replacement_format})[0] == 404
+    active, _, _ = widget()
     proxy = {"X-Dino-Country": "US", "X-Real-IP": "198.51.100.77"}
     assert init_for("click", active, extra=proxy)["id"].startswith(active)
     assert init_for("click", active, 429, proxy)["error"] == "rate_limited"

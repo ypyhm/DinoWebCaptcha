@@ -28,17 +28,19 @@
 
     async function assemble() {
         if (!window.isSecureContext || !crypto.subtle) throw new Error('请通过 HTTPS 加载验证');
-        const {blocks, key} = manifest;
+        const {blocks, key, format} = manifest;
         const ids = new Set(blocks.map(block => block.id));
         if (blocks.length < 3 || blocks.length > 5 || ids.size !== blocks.length ||
-            !/^[a-f0-9]{32}$/.test(key) || !/^[a-f0-9]{16}$/.test(manifest.generation)) fail();
+            !/^[a-f0-9]{32}$/.test(key) || !/^[a-f0-9]{16}$/.test(manifest.generation) || !/^f[a-f0-9]{24}$/.test(format)) fail();
         const bytes = Uint8Array.from(key.match(/../g), byte => parseInt(byte, 16));
         const aes = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', bytes), 'AES-GCM', false, ['decrypt']);
         const base = new URL('.', script);
         const url = new URL('widget-chunks/' + manifest.generation + '/bundle', base);
         const signal = AbortSignal.timeout(100000);
         const compatible = !await canUseHashwx(base, signal);
-        const challenge = await fetch(url, {redirect: 'error', signal, headers: compatible ? {'X-Dino-Pow': 'sha256'} : {}});
+        const headers = {'X-Dino-Format': format};
+        if (compatible) headers['X-Dino-Pow'] = 'sha256';
+        const challenge = await fetch(url, {redirect: 'error', signal, headers});
         manifest.sha256Pow = compatible;
         if (compatible && challenge.status === 403 && (await challenge.clone().json()).error === 'browser_update_required') {
             throw new Error('请更新浏览器');
@@ -47,13 +49,13 @@
         const gate = await challenge.json();
         const nonce = await solveHashwx(base, gate, signal);
         const response = await fetch(url, {redirect: 'error', signal, headers: {
-            'X-Dino-Salt': gate.salt, 'X-Dino-Nonce': nonce,
+            'X-Dino-Salt': gate.salt, 'X-Dino-Nonce': nonce, 'X-Dino-Format': format,
         }});
         if (compatible && response.status === 403 && (await response.clone().json()).error === 'browser_update_required') {
             throw new Error('请更新浏览器');
         }
         if (!response.ok) fail();
-        const {chunks} = await response.json();
+        const chunks = (await response.json())[format];
         if (!chunks || Object.keys(chunks).length !== blocks.length) fail();
         const codes = await Promise.all(blocks.map(async block => {
             if (!/^b[a-f0-9]{12}$/.test(block.id) || !/^[a-f0-9]{64}$/.test(block.hash)) fail();

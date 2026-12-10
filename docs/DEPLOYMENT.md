@@ -88,7 +88,7 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 
 业务页引用 `/load.js`。旧 `/widget.js` 已停用。更新时将 `web/delivery.cjs` 与 `shared/schema.sql` 一同部署。首次启动会生成符合新格式的 JS 代。旧格式的分块 URL 返回 404。
 
-反向代理应转发 `/widget-chunks/` 及 `X-Dino-Salt`、`X-Dino-Nonce` 请求头。此路径使用 `Cache-Control: no-store`，CDN 不应缓存挑战或资源响应。加载器仍要公开下发，浏览器才能解题。业务 JS 在验证资源证明后发放。
+反向代理应转发 `/widget-chunks/` 及 `X-Dino-Salt`、`X-Dino-Nonce`、`X-Dino-Format` 请求头。此路径使用 `Cache-Control: no-store`，CDN 不应缓存挑战或资源响应。加载器仍要公开下发，浏览器才能解题。业务 JS 在验证资源证明后发放。升级随机资源格式前，先同步更新后端和常驻服务再构建新代。
 
 `/load.js` 在新一代构建期间继续提供仍有效的上一代。冷启动请求共享一个构建任务，各进程通过同一数据库租约协调。建议在切换流量前先执行一次预构建。
 

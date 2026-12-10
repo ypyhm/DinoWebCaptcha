@@ -79,6 +79,9 @@ CREATE TABLE IF NOT EXISTS widget_delivery (
 CREATE INDEX IF NOT EXISTS widget_delivery_expiry ON widget_delivery(expires);
 CREATE TABLE IF NOT EXISTS widget_protected_generations_v8_split (generation TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS widget_protected_generations_v8 (generation TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS widget_wire_formats (
+  generation TEXT PRIMARY KEY, format TEXT NOT NULL UNIQUE
+) STRICT;
 CREATE VIEW IF NOT EXISTS current_widget_v8_split AS
  SELECT g.widget FROM js_generations g CROSS JOIN runtime_policy p
  WHERE g.retired IS NULL AND g.created+p.lifetime-p.lead>CAST(strftime('%s','now') AS INTEGER)

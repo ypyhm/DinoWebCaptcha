@@ -301,7 +301,8 @@ const server = createServer(async (request, response) => {
     if (match && request.method === 'GET') {
         try {
             const {status, body} = widgetDelivery.delivery(db, match[1],
-                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '', request.headers['x-dino-pow'] ?? '', clientRisk(request, Math.floor(Date.now()/1000), false).address);
+                request.headers['x-dino-salt'] ?? '', request.headers['x-dino-nonce'] ?? '', request.headers['x-dino-pow'] ?? '',
+                clientRisk(request, Math.floor(Date.now()/1000), false).address, request.headers['x-dino-format'] ?? '');
             return json(response, status, body);
         } catch {
             return json(response, 503, {error: 'unavailable'});
