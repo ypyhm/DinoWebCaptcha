@@ -1,11 +1,8 @@
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
+import { renderTextTiles, textCharacters } from './text-glyphs.mjs';
 
-const glyphs = JSON.parse(readFileSync(process.env.DINO_GLYPHS || new URL('../shared/glyphs.json', import.meta.url), 'utf8'));
-const glyphNames = Object.keys(glyphs).filter(name => [...name].length === 1 && Array.isArray(glyphs[name]) &&
-    glyphs[name].length === 7 && glyphs[name].every(row => /^[01]{7}$/.test(row)));
-if (glyphNames.length < 8) throw new Error('DINO_GLYPHS must contain at least eight valid glyphs');
 const masks = JSON.parse(readFileSync(new URL('../shared/slider-masks.json', import.meta.url)));
 const iconNames = JSON.parse(readFileSync(new URL('../shared/icon-names.json', import.meta.url)));
 const sliderMasks = Object.values(masks);
@@ -109,10 +106,13 @@ export function makeBoard(mode, rgb, scatter = 0) {
         return [{image, curve}, bend];
     }
     const icon = mode === 'icon';
-    const available = icon ? Object.keys(iconNames) : glyphNames.slice();
+    const available = icon ? Object.keys(iconNames) : textCharacters.slice();
     const letters = Array.from({length: 8}, () => available.splice(randomInt(available.length), 1)[0]);
     const order = Array.from({length: 8}, (_, index) => index);
     const targets = Array.from({length: 3}, () => order.splice(randomInt(order.length), 1)[0]);
+    if (!icon) {
+        return [{image: png(W, H, renderTextTiles(letters, texture)), prompt: targets.map(index => letters[index])}, targets];
+    }
     const variants = letters.map(() => {
         const angle = randomInt(-25, 26) * Math.PI / 180;
         return {cos: Math.cos(angle), sin: Math.sin(angle), dx: randomInt(-6, 7), dy: randomInt(-6, 7),
@@ -124,11 +124,10 @@ export function makeBoard(mode, rgb, scatter = 0) {
         const u = x % 75 - 37.5 - dx, v = y % 75 - 37.5 - dy;
         const sx = (cos * u + sin * v) / scale + warp * Math.sin(v / 8);
         const sy = (-sin * u + cos * v) / scale + warp * Math.cos(u / 7);
-        const on = icon ? masks[letters[index]][Math.floor(sy + 24)]?.[Math.floor(sx + 24)] :
-            glyphs[letters[index]][Math.floor(sy / 5 + 3.5)]?.[Math.floor(sx / 5 + 3.5)];
+        const on = masks[letters[index]][Math.floor(sy + 24)]?.[Math.floor(sx + 24)];
         return on === '1' && Math.abs(sy - cover) > 0.8 ? ink : texture(x, y);
     });
-    return [{image, prompt: targets.map(i => icon ? iconNames[letters[i]] : letters[i])}, targets];
+    return [{image, prompt: targets.map(i => iconNames[letters[i]])}, targets];
 }
 
 export function matches(mode, expected, answer) {

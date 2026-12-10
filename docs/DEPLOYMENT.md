@@ -21,7 +21,7 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 | `DINO_TRUSTED_PROXY` | 可选。唯一可信反代的直连 IP。仅信任它覆盖的 `X-Real-IP` 和 `X-Dino-Country` |
 | `DINO_ADMIN_SECRET` | 管理后台单独使用的密钥，至少 32 字节 |
 | `DINO_IMAGE_API_KEY` / `DINO_IMAGE_MODEL` | 可选。智谱图像生成凭据和模型名 |
-| `DINO_GLYPHS` | 可选。题图渲染进程使用的字形 JSON 绝对路径，格式同 `shared/glyphs.json`，至少八个有效字符 |
+| `DINO_GLYPHS` | 可选。覆盖内置五字形题库的位图 JSON 绝对路径，格式同 `shared/glyphs.json`，至少八个有效字符。自定义位图仍使用随机描边和扭曲 |
 
 ## 🌐 登记生产站点
 
