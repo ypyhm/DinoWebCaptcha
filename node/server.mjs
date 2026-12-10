@@ -3,9 +3,9 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import widgetDelivery from '../web/delivery.cjs';
 import hashwx from '../web/hashwx.cjs';
 import sites from '../web/site-policy.cjs';
+import riskIdentity from '../web/risk-identity.cjs';
 import widgetLoader from '../web/loader.cjs';
 import { createServer } from 'node:http';
-import { isIP } from 'node:net';
 import { resolve, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { makeBoard, matches } from './boards.mjs';
@@ -31,7 +31,7 @@ function bytes(value) {
     if (typeof value !== 'string' || value.length > 4096 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw fail(400, 'invalid_environment');
     return Buffer.from(value, 'base64');
 }
-const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v8|${stage}|${direction}|${id}|${nonce}`);
+const aad = (stage, direction, id, nonce = '') => Buffer.from(`dino-v9|${stage}|${direction}|${id}|${nonce}`);
 function parity(data, inverse) {
     const output = Buffer.alloc(data.length);
     const half = Math.ceil(data.length / 2);
@@ -115,16 +115,15 @@ function protectedRequest(stage, input, now, request) {
     if (stage === 'token') {
         const auth = request.headers.authorization ?? '';
         const hash = sha(auth);
-        const legacy = timingSafeEqual(hash, sha('Bearer ' + secret));
-        const credential = legacy ? '' : hash.toString('hex');
-        if (!legacy && (!/^Bearer dino_app_[a-f0-9]{64}$/.test(auth) ||
-            !query('SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?', credential))) throw fail(401, 'unauthorized');
-        const key = sha('dino-token-v1|' + (legacy ? secret : auth.slice(7)));
+        const credential = hash.toString('hex');
+        if (!/^Bearer dino_app_[a-f0-9]{64}$/.test(auth) ||
+            !query('SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?', credential)) throw fail(401, 'unauthorized');
+        const key = sha('dino-token-v1|' + auth.slice(7));
         const data = open(stage, id, key, input);
         data.authenticatedApp = credential;
         return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
     }
-    const key = query('SELECT key FROM challenges WHERE id=? AND expires>?', id, now)?.key;
+    const key = query('SELECT key FROM challenges WHERE id=? AND expires>? AND substr(id,1,16) IN (SELECT generation FROM widget_protocol_v9)', id, now)?.key;
     if (!key) throw fail(409, 'challenge_unavailable');
     const data = open(stage, id, key, input);
     return {id, data, wrap: result => seal(stage, id, key, input.iv, result)};
@@ -133,7 +132,7 @@ function protectedRequest(stage, input, now, request) {
 function initialize(data, now, ip, transportKey) {
     const scope = sites.sitePolicy(db, data, sha(secret + '|reputation|source|' + ip.address).toString('hex'));
     const generation = typeof data.generation === 'string' && /^[a-f0-9]{16}$/.test(data.generation) ?
-        query('SELECT id,retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?', data.generation, now) : null;
+        query('SELECT id,retired FROM js_generations WHERE id=? AND id IN (SELECT generation FROM widget_protocol_v9) AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?', data.generation, now) : null;
     if (!generation) throw fail(409, 'generation_expired');
     if (generation.retired !== null) consumeLimit('ip|' + ip.address, now, ip.maximum, ip.retiredWeight);
     const id = generation.id + randomBytes(24).toString('hex');
@@ -141,12 +140,12 @@ function initialize(data, now, ip, transportKey) {
     run('INSERT INTO challenges(id, mode, key, expires) VALUES(?,?,?,?)', id, scope.mode, key, now + 180);
     try {
         const settings = query('SELECT fp_limit FROM runtime_policy');
-        run('INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)', id, scope.site_key, scope.purpose, scope.origin, scope.audience, now + 180);
+        run('INSERT INTO challenge_scope_v9 VALUES(?,?,?,?,?,?,?)', id, scope.site_key, scope.purpose, scope.origin, scope.audience, scope.flow, now + 180);
         const gate = issueGate(data, transportKey, generation.id, id, ip.address, now, settings.fp_limit, scope.pressure);
         return {id, key: key.toString('base64'), mode: scope.mode, ...gate};
     } catch (error) {
         run('DELETE FROM challenges WHERE id=?', id);
-        run('DELETE FROM challenge_scope WHERE id=?',id);
+        run('DELETE FROM challenge_scope_v9 WHERE id=?',id);
         throw error;
     }
 }
@@ -185,7 +184,7 @@ function issueGate(data, key, generation, id, address, now, limit, pressure) {
         environment = Object.fromEntries(names.map(name => {
             if (!Object.hasOwn(items, name) || typeof items[name] !== 'string' || items[name].length > 512) throw Error();
             const packet = bytes(items[name]);
-            const context = Buffer.from('dino-v8|environment|' + generation + '|' + name);
+            const context = Buffer.from('dino-v9|environment|' + generation + '|' + name);
             return [name, JSON.parse(layer(key, id, 0, context, packet.subarray(0, 12), packet.subarray(12), true))];
         }));
         if (!config.environment_probes.every(name => typeof environment[name] === 'boolean') ||
@@ -193,7 +192,7 @@ function issueGate(data, key, generation, id, address, now, limit, pressure) {
     } catch {
         throw fail(400, 'invalid_client_data');
     }
-    const fingerprint = sha(JSON.stringify(config.fingerprint_fields.map(name => environment[name]))).toString('hex');
+    const fingerprint = sha(riskIdentity.fingerprintWire(config.fingerprint_fields.map(name => environment[name]))).toString('hex');
     if (!environment.wasm && !query('SELECT sha256_compat FROM pow_compatibility WHERE id=1').sha256_compat) {
         throw fail(403, 'browser_update_required');
     }
@@ -234,9 +233,8 @@ function verify(data, now, id) {
     const token = randomBytes(32).toString('hex');
     db.exec('BEGIN IMMEDIATE');
     try {
-        if (!run('INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', sha(token).toString('hex'), row.mode, now + 120, id, now).changes) throw fail(409,'challenge_unavailable');
+        if (!run('INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', sha(token).toString('hex'), row.mode, now + 120, id, now).changes) throw fail(409,'challenge_unavailable');
         run('UPDATE js_generations SET successes=successes+1 WHERE id=?', id.slice(0, 16));
-        recordReputation(gate, -2, now);
         db.exec('COMMIT');
     } catch (error) {
         db.exec('ROLLBACK');
@@ -246,9 +244,9 @@ function verify(data, now, id) {
 }
 function redeem(data, now) {
     if (typeof data.token !== 'string' || !tokenPattern.test(data.token)) throw fail(400, 'invalid_token');
-    const keys = ['mode','origin','audience','purpose','site_key'];
+    const keys = ['mode','origin','audience','purpose','site_key','flow'];
     if (keys.some(key => data[key] !== undefined && (typeof data[key] !== 'string' || !data[key]))) throw fail(400,'invalid_claims');
-    const scope = query("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", sha(data.token).toString('hex'), now, ...keys.map(key => data[key] ?? ''), data.authenticatedApp);
+    const scope = query("DELETE FROM scoped_tokens_v9 WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND flow=? AND (SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens_v9.site_key)=? RETURNING mode,origin,audience,purpose,site_key,flow", sha(data.token).toString('hex'), now, ...keys.map(key => data[key] ?? ''), data.authenticatedApp);
     if (!scope) throw fail(400,'invalid_token');
     return {valid:true,...scope};
 }
@@ -264,10 +262,10 @@ function consumeLimit(value, now, maximum, weight = 1) {
 }
 
 function clientRisk(request, now, lookup) {
-    const peer = request.socket.remoteAddress ?? '';
-    const trusted = peer === process.env.DINO_TRUSTED_PROXY;
+    const peer = riskIdentity.canonicalIp(request.socket.remoteAddress ?? '');
+    const trusted = peer !== '' && peer === riskIdentity.canonicalIp(process.env.DINO_TRUSTED_PROXY ?? '');
     const forwarded = request.headers['x-real-ip'];
-    const address = trusted && typeof forwarded === 'string' && isIP(forwarded) ? forwarded : peer;
+    const address = trusted && typeof forwarded === 'string' ? riskIdentity.canonicalIp(forwarded) || peer : peer;
     let country = trusted ? request.headers['x-dino-country'] : null;
     if (typeof country !== 'string' || !/^[A-Z]{2}$/.test(country) || country === 'XX') country = null;
     const settings = query('SELECT * FROM runtime_policy');
@@ -311,7 +309,11 @@ const server = createServer(async (request, response) => {
     if ((url === '/load.js') && request.method === 'GET') {
         let widget;
         try {
-            widget = await widgetLoader.loadWidget(db, path);
+            if (!widgetDelivery.allowLoader(db, clientRisk(request, Math.floor(Date.now() / 1000), false).address)) {
+                return json(response, 429, {error: 'rate_limited'});
+            }
+            widget = widgetLoader.loadWidget(db, path);
+            if (!widget) return json(response, 503, {error: 'widget_preparing'});
         } catch (error) {
             console.error('Widget generation failed:', error.stderr?.toString().trim() || error.code || error.name);
             return json(response, 503, {error: 'unavailable'});
@@ -348,7 +350,7 @@ const server = createServer(async (request, response) => {
             const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
             consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
         }
-        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope','scoped_tokens','challenge_timing']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
         if (ip) {

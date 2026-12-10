@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 from secrets import compare_digest, token_bytes, token_hex
 import sqlite3
+import struct
+import math
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -62,7 +64,7 @@ def identifier(value):
 
 
 def aad(stage, direction, challenge_id, nonce=""):
-    return f"dino-v8|{stage}|{direction}|{challenge_id}|{nonce}".encode()
+    return f"dino-v9|{stage}|{direction}|{challenge_id}|{nonce}".encode()
 
 
 def message_layer(key, challenge_id, index, context, iv, data, decrypt):
@@ -129,14 +131,13 @@ def protect(db, stage, data, now, auth):
     elif stage == "token":
         challenge_id = ""
         auth_hash = digest(auth)
-        legacy = compare_digest(auth_hash, digest("Bearer " + SECRET))
-        if not legacy and (not re.fullmatch(r"Bearer dino_app_[a-f0-9]{64}", auth) or not db.execute(
-                "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", (auth_hash,)).fetchone()):
+        if not re.fullmatch(r"Bearer dino_app_[a-f0-9]{64}", auth) or not db.execute(
+                "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", (auth_hash,)).fetchone():
             raise ApiError(401, "unauthorized")
-        key = sha256(("dino-token-v1|" + (SECRET if legacy else auth[7:])).encode()).digest()
+        key = sha256(("dino-token-v1|" + auth[7:]).encode()).digest()
     else:
         challenge_id = identifier(data.get("id"))
-        row = db.execute("SELECT key FROM challenges WHERE id=? AND expires>?", (challenge_id, now)).fetchone()
+        row = db.execute("SELECT key FROM challenges WHERE id=? AND expires>? AND substr(id,1,16) IN (SELECT generation FROM widget_protocol_v9)", (challenge_id, now)).fetchone()
         if not row:
             raise ApiError(409, "challenge_unavailable")
         key = row["key"]
@@ -144,7 +145,7 @@ def protect(db, stage, data, now, auth):
     if stage == "init":
         clear["generation"] = challenge_id
     elif stage == "token":
-        clear["authenticatedApp"] = "" if legacy else auth_hash
+        clear["authenticatedApp"] = auth_hash
 
     def wrap(result):
         nonce = token_bytes(12)
@@ -161,7 +162,7 @@ def protect(db, stage, data, now, auth):
 
 
 def initialize(db, data, now, risk, transport_key):
-    scope_input = {field: data[field] for field in ("site_key", "purpose", "mode", "origin", "allowed_modes") if field in data}
+    scope_input = {field: data[field] for field in ("site_key", "purpose", "mode", "origin", "allowed_modes", "flow", "flow_exp", "flow_proof") if field in data}
     status, scope = pow_request("site", context=json.dumps(scope_input),
                                 source=digest(SECRET + "|reputation|source|" + risk[0]))
     if status != 200:
@@ -170,7 +171,7 @@ def initialize(db, data, now, risk, transport_key):
     generation = data.get("generation")
     if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{16}", generation):
         raise ApiError(409, "generation_expired")
-    row = db.execute("SELECT retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", (generation, now)).fetchone()
+    row = db.execute("SELECT retired FROM js_generations WHERE id=? AND id IN (SELECT generation FROM widget_protocol_v9) AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", (generation, now)).fetchone()
     if row is None:
         raise ApiError(409, "generation_expired")
     if row["retired"] is not None:
@@ -181,13 +182,13 @@ def initialize(db, data, now, risk, transport_key):
                (challenge_id, mode, key, now + 180))
     try:
         limit = db.execute("SELECT fp_limit FROM runtime_policy").fetchone()[0]
-        db.execute("INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)",
-                   (challenge_id, scope["site_key"], scope["purpose"], scope["origin"], scope["audience"], now+180))
+        db.execute("INSERT INTO challenge_scope_v9 VALUES(?,?,?,?,?,?,?)",
+                   (challenge_id, scope["site_key"], scope["purpose"], scope["origin"], scope["audience"], scope["flow"], now+180))
         gate = issue_gate(db, data, transport_key, generation, challenge_id, risk[0], now, limit, scope["pressure"])
         return {"id": challenge_id, "key": b64encode(key).decode("ascii"), "mode": mode, **gate}
     except Exception:
         db.execute("DELETE FROM challenges WHERE id=?", (challenge_id,))
-        db.execute("DELETE FROM challenge_scope WHERE id=?", (challenge_id,))
+        db.execute("DELETE FROM challenge_scope_v9 WHERE id=?", (challenge_id,))
         raise
 
 
@@ -245,19 +246,19 @@ def issue_gate(db, data, key, generation, challenge_id, address, now, limit, pre
             if not isinstance(value, str) or len(value) > 512:
                 raise ValueError()
             packet = b64decode(value, validate=True)
-            context = f"dino-v8|environment|{generation}|{name}".encode()
+            context = f"dino-v9|environment|{generation}|{name}".encode()
             env[name] = json.loads(message_layer(key, generation, 0, context, packet[:12], packet[12:], True))
     except (TypeError, ValueError, InvalidTag):
         raise ApiError(400, "invalid_client_data") from None
     parts = [env[name] for name in CONFIG["fingerprint_fields"]]
 
     def scalar(value):
-        return value is None or type(value) in (int, str, bool, float)
+        return value is None or type(value) in (str, bool) or (type(value) in (int, float) and abs(value) <= 1.7976931348623157e308 and math.isfinite(value))
 
     if (any(type(env.get(name)) is not bool for name in CONFIG["environment_probes"])
             or not all(scalar(value) or (isinstance(value, list) and len(value) <= 8 and all(map(scalar, value))) for value in parts)):
         raise ApiError(400, "invalid_client_data")
-    fingerprint = digest(json.dumps(parts, ensure_ascii=False))
+    fingerprint = digest(fingerprint_wire(parts))
     if not env["wasm"] and not db.execute("SELECT sha256_compat FROM pow_compatibility WHERE id=1").fetchone()[0]:
         raise ApiError(403, "browser_update_required")
     weight = 1 + 3 * env["webdriver"] + (not env["storage"] and not env["worker"]) + (not env["canvas"] and not env["webgl"])
@@ -288,10 +289,9 @@ def verify(db, data, now, challenge_id):
     token = token_hex(32)
     db.execute("BEGIN IMMEDIATE")
     with db:
-        if not db.execute("INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",
+        if not db.execute("INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",
                           (digest(token), row["mode"], now+120, challenge_id, now)).rowcount:
             raise ApiError(409, "challenge_unavailable")
-        record_reputation(db, gate, -2, now)
         db.execute("UPDATE js_generations SET successes=successes+1 WHERE id=?", (challenge_id[:16],))
     return {"token": token}
 
@@ -300,10 +300,10 @@ def redeem(db, data, now, _challenge_id):
     token = data.get("token")
     if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token):
         raise ApiError(400, "invalid_token")
-    names = ("mode", "origin", "audience", "purpose", "site_key")
+    names = ("mode", "origin", "audience", "purpose", "site_key", "flow")
     if any(name in data and (not isinstance(data[name], str) or not data[name]) for name in names):
         raise ApiError(400, "invalid_claims")
-    scope = db.execute("DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", (digest(token), now, *(data.get(name, "") for name in names), data["authenticatedApp"])).fetchone()
+    scope = db.execute("DELETE FROM scoped_tokens_v9 WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND flow=? AND (SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens_v9.site_key)=? RETURNING mode,origin,audience,purpose,site_key,flow", (digest(token), now, *(data.get(name, "") for name in names), data["authenticatedApp"])).fetchone()
     if scope is None:
         raise ApiError(400,"invalid_token")
     return {"valid": True, **dict(scope)}
@@ -324,16 +324,13 @@ def consume_limit(db, value, now, maximum, weight=1):
         raise ApiError(429, "rate_limited", (("Retry-After", str(expiry - now)),))
 
 def client_risk(db, environ, now, lookup):
-    address = environ.get("REMOTE_ADDR", "")
-    trusted = address == os.environ.get("DINO_TRUSTED_PROXY")
+    address = canonical_ip(environ.get("REMOTE_ADDR", ""))
+    trusted = bool(address) and address == canonical_ip(os.environ.get("DINO_TRUSTED_PROXY", ""))
     country = environ.get("HTTP_X_DINO_COUNTRY", "") if trusted else ""
     if country == "XX" or not re.fullmatch("[A-Z]{2}", country):
         country = ""
     if trusted:
-        try:
-            address = str(ip_address(environ.get("HTTP_X_REAL_IP", "")))
-        except ValueError:
-            pass
+        address = canonical_ip(environ.get("HTTP_X_REAL_IP", "")) or address
     cfg = db.execute("SELECT * FROM runtime_policy").fetchone()
     if not country and cfg["ipnet"]:
         key = digest(SECRET + "|geo|" + address)
@@ -348,13 +345,34 @@ def client_risk(db, environ, now, lookup):
     return address, cfg["outside_limit"] if country and country != "CN" else cfg["ip_limit"], cfg["retired_weight"]
 
 
+def canonical_ip(value):
+    try:
+        address = ip_address(value)
+        if '%' in value:
+            return ""
+        if address.version == 6 and address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return address.exploded
+    except ValueError:
+        return ""
+
+
+def fingerprint_wire(value):
+    if value is None:
+        return "n"
+    if isinstance(value, list):
+        return "[" + ",".join(map(fingerprint_wire, value)) + "]"
+    if isinstance(value, str):
+        return "s" + b64encode(value.encode()).decode()
+    if isinstance(value, bool):
+        return "t" if value else "f"
+    return "d" + struct.pack(">d", value or 0.0).hex()
+
+
 def resource_address(environ):
-    address = environ.get("REMOTE_ADDR", "")
-    if address == os.environ.get("DINO_TRUSTED_PROXY"):
-        try:
-            return str(ip_address(environ.get("HTTP_X_REAL_IP", "")))
-        except ValueError:
-            pass
+    address = canonical_ip(environ.get("REMOTE_ADDR", ""))
+    if bool(address) and address == canonical_ip(os.environ.get("DINO_TRUSTED_PROXY", "")):
+        return canonical_ip(environ.get("HTTP_X_REAL_IP", "")) or address
     return address
 
 
@@ -387,8 +405,8 @@ def process(environ):
                                    ip=resource_address(environ), format=environ.get("HTTP_X_DINO_FORMAT", ""))
         return encode(body), status, "application/json; charset=utf-8", ()
     if path == "/load.js" and method == "GET":
-        status, body = pow_request("loader", raw=True)
-        return body,status,"application/javascript; charset=utf-8",()
+        status, body = pow_request("loader", raw=True, ip=resource_address(environ))
+        return body, status, "application/javascript; charset=utf-8" if status == 200 else "application/json", ()
     if path not in ENDPOINTS:
         raise ApiError(404, "not_found")
     if method != "POST":
@@ -411,7 +429,7 @@ def process(environ):
             consume_limit(db, "ip|" + risk[0], now, risk[1])
             stage_limit = (risk[1] + 1) // 2 if path == "/api/init" else 24
             consume_limit(db, path[5:] + "|" + risk[0], now, min(risk[1], stage_limit))
-        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope","scoped_tokens","challenge_timing"):
+        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing"):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
         challenge_id, clear, wrap, transport_key = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:

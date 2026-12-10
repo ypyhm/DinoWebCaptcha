@@ -11,7 +11,7 @@ final class ApiError extends RuntimeException
 
 final class Api
 {
-    public const VERSION = 8;
+    public const VERSION = 9;
     public readonly PDO $db;
     public readonly int $now;
     public string $ip = '';
@@ -73,14 +73,42 @@ final class Api
         if ($row['hits'] > $maximum) throw new ApiError('rate_limited', 429, $expiry - $this->now);
     }
 
+    public static function resourceAddress(): string
+    {
+        $peer = self::canonicalIp($_SERVER['REMOTE_ADDR'] ?? '');
+        $forwarded = self::canonicalIp($_SERVER['HTTP_X_REAL_IP'] ?? '');
+        return $peer !== '' && $peer === self::canonicalIp(getenv('DINO_TRUSTED_PROXY') ?: '') && $forwarded !== ''
+            ? $forwarded : $peer;
+    }
+
+    private static function canonicalIp(string $value): string
+    {
+        $packed = filter_var($value, FILTER_VALIDATE_IP) ? inet_pton($value) : false;
+        if ($packed === false) return '';
+        if (strlen($packed) === 4) return inet_ntop($packed);
+        $hex = bin2hex($packed);
+        if (str_starts_with($hex, '00000000000000000000ffff')) return inet_ntop(substr($packed, 12));
+        return implode(':', str_split($hex, 4));
+    }
+
+    private static function fingerprintWire(mixed $value): string
+    {
+        return match (true) {
+            $value === null => 'n',
+            is_array($value) => '[' . implode(',', array_map(self::fingerprintWire(...), $value)) . ']',
+            is_string($value) => 's' . base64_encode($value),
+            is_bool($value) => $value ? 't' : 'f',
+            default => 'd' . bin2hex(pack('E', $value == 0 ? 0.0 : (float)$value)),
+        };
+    }
+
     private function clientRisk(bool $enqueue): void
     {
-        $this->ip = $_SERVER['REMOTE_ADDR'] ?? '';
-        $trusted = $this->ip === getenv('DINO_TRUSTED_PROXY');
+        $peer = self::canonicalIp($_SERVER['REMOTE_ADDR'] ?? '');
+        $trusted = $peer !== '' && $peer === self::canonicalIp(getenv('DINO_TRUSTED_PROXY') ?: '');
+        $this->ip = self::resourceAddress();
         $country = $trusted ? ($_SERVER['HTTP_X_DINO_COUNTRY'] ?? '') : '';
         if ($country === 'XX' || preg_match('/\A[A-Z]{2}\z/', $country) !== 1) $country = '';
-        $forwarded = $_SERVER['HTTP_X_REAL_IP'] ?? '';
-        if ($trusted && filter_var($forwarded, FILTER_VALIDATE_IP)) $this->ip = $forwarded;
         $cfg = $this->row('SELECT * FROM runtime_policy');
         if ($country === '' && $cfg['ipnet']) {
             $hash = hash('sha256', $this->secret . '|geo|' . $this->ip);
@@ -156,10 +184,10 @@ final class Api
             $value = $items->$name ?? null;
             $packet = is_string($value) && strlen($value) <= 512 ? base64_decode($value, true) : false;
             if ($packet === false || strlen($packet) <= 28) throw new ApiError('invalid_client_data', 400);
-            $clear = self::crypt($key, substr($packet, 0, 12), substr($packet, 12), "dino-v8|environment|$id|$name", true, $id);
+            $clear = self::crypt($key, substr($packet, 0, 12), substr($packet, 12), "dino-v9|environment|$id|$name", true, $id);
             if ($clear === false) throw new ApiError('invalid_client_data', 400);
             $env->$name = json_decode($clear);
-            $scalar = static fn($item) => $item === null || is_scalar($item);
+            $scalar = static fn($item) => $item === null || (is_scalar($item) && (!is_float($item) || is_finite($item)));
             $valid = in_array($name, self::protocol()['environment_probes'], true)
                 ? is_bool($env->$name)
                 : ($scalar($env->$name) || (is_array($env->$name) && count($env->$name) <= 8 && count(array_filter($env->$name, $scalar)) === count($env->$name)));
@@ -186,13 +214,12 @@ final class Api
         } elseif ($stage === 'token') {
             $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
             $authHash = hash('sha256', $auth);
-            $legacy = hash_equals(hash('sha256', 'Bearer ' . $this->secret), $authHash);
-            if (!$legacy && (!preg_match('/\ABearer dino_app_[a-f0-9]{64}\z/', $auth) ||
-                !$this->row('SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?', $authHash))) throw new ApiError('unauthorized', 401);
-            $key = hash('sha256', 'dino-token-v1|' . ($legacy ? $this->secret : substr($auth, 7)), true);
+            if (!preg_match('/\ABearer dino_app_[a-f0-9]{64}\z/', $auth) ||
+                !$this->row('SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?', $authHash)) throw new ApiError('unauthorized', 401);
+            $key = hash('sha256', 'dino-token-v1|' . substr($auth, 7), true);
         } else {
             if (!self::isId($id)) throw new ApiError('invalid_id', 400);
-            $row = $this->row('SELECT key FROM challenges WHERE id=? AND expires>?', $id, $this->now);
+            $row = $this->row('SELECT key FROM challenges WHERE id=? AND expires>? AND substr(id,1,16) IN (SELECT generation FROM widget_protocol_v9)', $id, $this->now);
             if (!$row) throw new ApiError('challenge_unavailable', 409);
             $key = $row['key'];
         }
@@ -202,7 +229,7 @@ final class Api
         $ciphertext = is_string($data) && strlen($data) <= 4096 ? base64_decode($data, true) : false;
         if ($iv === false || strlen($iv) !== 12 || base64_encode($iv) !== $requestIv || $ciphertext === false ||
             strlen($ciphertext) <= 16 || base64_encode($ciphertext) !== $data) throw new ApiError('invalid_envelope', 400);
-        $context = "dino-v8|$stage|request|$id|";
+        $context = "dino-v9|$stage|request|$id|";
         $plain = self::crypt($key, $iv, $ciphertext, $context, true, $id, 1);
         if ($id !== '' && $plain !== false) {
             $plain = self::crypt($key, substr($plain, 0, 12), substr($plain, 12), $context, true, $id, 0);
@@ -210,10 +237,10 @@ final class Api
         $request = is_string($plain) ? json_decode($plain, false, 16) : null;
         if (!$request instanceof stdClass) throw new ApiError('invalid_envelope', 400);
         if ($stage === 'init') $request->generation = $id;
-        if ($stage === 'token') $request->authenticatedApp = $legacy ? '' : $authHash;
+        if ($stage === 'token') $request->authenticatedApp = $authHash;
         $this->wrap = static function (array $body) use ($key, $stage, $id, $requestIv): array {
             $iv = random_bytes(12);
-            $context = "dino-v8|$stage|response|$id|$requestIv";
+            $context = "dino-v9|$stage|response|$id|$requestIv";
             $clear = json_encode($body, JSON_THROW_ON_ERROR);
             if ($id !== '') {
                 $inner = random_bytes(12);
@@ -278,7 +305,7 @@ final class Api
             throw new ApiError('challenge_unavailable', 409);
         }
         $parts = array_map(static fn($name) => $env->$name, self::protocol()['fingerprint_fields']);
-        $fingerprint = hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR));
+        $fingerprint = hash('sha256', self::fingerprintWire($parts));
         $weight = 1 + 3 * (int)$env->webdriver + (int)(!$env->storage && !$env->worker) + (int)(!$env->canvas && !$env->webgl);
         $this->limit('fp|' . $fingerprint, $limit, $weight);
         $source = $this->sourceSubject();
@@ -318,7 +345,7 @@ final class Api
                 $stageLimit = $stage === 'init' ? intdiv($api->ipLimit + 1, 2) : 24;
                 $api->limit($stage . '|' . $api->ip, min($api->ipLimit, $stageLimit));
             }
-            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope','scoped_tokens','challenge_timing'] as $table) {
+            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing'] as $table) {
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
             [$id, $clear, $transportKey] = $api->open($stage, $input);

@@ -9,14 +9,19 @@
 
 所有版本部署前在仓库根目录运行 `npm ci`，动态混淆构建需要 Node.js 24.2+。升级时同步部署后端、共享协议和 `web/`。新数据库会按 `shared/schema.sql` 自动建表。使用旧配置表的实例需执行下方升级步骤。
 
-Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项，并允许同源 `connect-src`。将 `/load.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。避免 CDN 覆盖加载器的 `Cache-Control: no-store`。冷启动需等混淆完成，代理读取超时可设为 65 秒。
+Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项，并允许同源 `connect-src`。将 `/load.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。保留加载器的 `Cache-Control: no-store`，并在接入流量前确认首代已构建。
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `DINO_SECRET` | 必填。至少 32 字节，用于限流标识与未迁移应用的核销 |
+| `DINO_SECRET` | 必填。至少 32 字节，用于来源、指纹与限流标识。常驻工作进程使用同一值 |
 | `DINO_DB` | 可选。SQLite 文件路径，默认位于仓库或当前工作目录下的 `var/` |
 | `HOST` / `PORT` | Node.js、Python、Java 和 Go 后端的监听地址和端口 |
-| `DINO_NODE` | 可选。动态构建器和 HashWX 校验器使用的 Node.js 可执行文件绝对路径 |
+| `DINO_POW_PORT` | 常驻服务回环端口，默认 `8787` |
+| `DINO_LOADER_IP_RPM` | 每来源每分钟加载器次数，默认 `240` |
+| `DINO_BUNDLE_IP_RPM` | 每来源每分钟资源请求数，默认 `240` |
+| `DINO_BUNDLE_GEN_RPM` | 每代每分钟资源票据签发数，默认 `2400` |
+| `DINO_BUNDLE_IP_ACTIVE` | 每来源未提交票据上限，默认 `64` |
+| `DINO_BUNDLE_ACTIVE` | 全局未提交票据上限，默认 `8192` |
 | `DINO_ROOT` | 可选。Java 和 Go 从仓库根目录以外运行时，指定仓库绝对路径 |
 | `DINO_TRUSTED_PROXY` | 可选。唯一可信反代的直连 IP。仅信任它覆盖的 `X-Real-IP` 和 `X-Dino-Country` |
 | `DINO_ADMIN_SECRET` | 管理后台单独使用的密钥，至少 32 字节 |
@@ -31,16 +36,17 @@ Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应�
 curl -fsS http://127.0.0.1:8090/sites \
   -H "Authorization: Bearer $DINO_ADMIN_SECRET" \
   -H 'Content-Type: application/json' \
-  --data '{"site_key":"signup-web","origin":"https://example.com","audience":"accounts","purposes":["signup"],"allowed_modes":["slider","slider-v2","curve","text","icon"]}'
+  --data '{"site_key":"signup-web","origin":"https://example.com","audience":"accounts","purposes":["signup"],"allowed_modes":["text","icon"]}'
 ```
 
 迁移已登记的应用时，先更新所有接收核销请求的后端并让同一实例使用更新后的 SQLite 表结构。点击该应用的「生成应用密钥」，并将返回的密钥配置到对应业务服务。其他旧应用可以独立迁移。更换密钥后，已经签发且仍有效的令牌由同一应用的新密钥核销。
 
-## 🔄 升级至通信协议 v8
+## 🔄 升级至通信协议 v9
 
-同步部署正在使用的语言后端、`shared/`、`web/` 和业务服务的核销客户端。旧 v1–v7 客户端和封包无法继续使用。停止旧服务后备份数据库，执行下方必要迁移，再运行 `node web/generations.cjs --once` 构建第一代 v8 JS。切换后让已打开的验证页面刷新加载器。
+备份 SQLite 后停止旧实例，同步升级服务端、常驻服务、Widget 和业务核销客户端。确保每个站点已登记并持有独立应用密钥。旧协议包与旧版 Widget 代会被拒绝。所有进程使用同一数据库和部署密钥。启用流量前运行 `node web/generations.cjs "$DINO_DB" --once` 预构建首代，验证 `/load.js` 返回 200，并清理代理缓存。冷启动无可用代时加载器以 503 快速返回，后台继续单飞构建。
 
-数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内。HTTP 必须继续走 HTTPS。旧代中没有 v8 代际密钥的 Widget 不会作为当前代下发。PoW 和信誉评分随 v8 单独生效。全部实例升级后，可在完成备份后清理相应的旧版私钥表。
+
+切换后让已打开的页面重新加载 Widget。旧会话和令牌需重新签发。数据库包含代际 ECDH 私钥和短期会话密钥。将数据库、WAL 和备份留在服务账户可访问的目录内，继续使用 HTTPS。
 
 ## 🗄️ 数据库结构与升级
 
@@ -53,7 +59,7 @@ curl -fsS http://127.0.0.1:8090/sites \
 | `reputation` | 短期来源和设备信誉分 |
 | `js_generations`、`js_chunks`、`js_build_lock`、`js_transport_keys_v8` | JS 代、分块、跨进程构建锁与代际私钥 |
 | `limits`、`ip_regions`、`backgrounds` | 限流计数、地区查询队列和缓存、题图背景 |
-| `captcha_sites`、`captcha_app_credentials`、`challenge_scope`、`scoped_tokens` | 应用策略、核销密钥摘要、挑战绑定和一次性令牌 |
+| `captcha_sites`、`captcha_app_credentials`、`challenge_scope_v9`、`scoped_tokens_v9` | 应用策略、核销密钥摘要、挑战绑定和一次性令牌 |
 | `request_load`、`challenge_timing`、`widget_limits` | 短窗负载、发题时间、资源请求和代际配额 |
 
 首次安装可以直接启动服务，由后端建表。需要预先初始化时，从仓库根目录执行以下命令。使用 SQLite 3.37 或更新版本。
@@ -97,7 +103,7 @@ sqlite3 -bail "$DINO_DB" 'PRAGMA quick_check; SELECT * FROM runtime_policy;'
 部署时保留 `vendor/hashwx/hashwx.wasm` 和 `web/hashwx*.cjs`。Node.js 后端在服务进程内复用验证器。PHP、Python、Java 和 Go 需同时运行常驻服务。服务与后端共用同一 `DINO_DB` 和 `DINO_POW_PORT`，监听本机回环地址，默认端口为 8787。使用服务管理器启动并重启该进程。
 
 ```sh
-DINO_DB=/var/lib/dino/captcha.sqlite DINO_POW_PORT=8787 npm run pow
+DINO_DB=/var/lib/dino/captcha.sqlite DINO_POW_PORT=8787 DINO_SECRET="$DINO_SECRET" npm run pow
 curl -fsS -D - https://captcha.example.com/hashwx.wasm -o /dev/null
 ```
 
@@ -144,6 +150,8 @@ location ~ ^/api/(init|puzzle|verify|token)$ {
     client_max_body_size 16k;
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/api/$1.php;
+    fastcgi_param HTTP_X_REAL_IP $remote_addr;
+    fastcgi_param HTTP_X_DINO_COUNTRY "";
     fastcgi_param HTTP_AUTHORIZATION $http_authorization;
     fastcgi_pass unix:/run/php/php8.2-fpm.sock;
 }
@@ -156,19 +164,23 @@ location = /hashwx.wasm {
 location = /load.js {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/widget.php;
+    fastcgi_param HTTP_X_REAL_IP $remote_addr;
+    fastcgi_param HTTP_X_DINO_COUNTRY "";
     fastcgi_read_timeout 65s;
     fastcgi_pass unix:/run/php/php8.2-fpm.sock;
 }
 location ^~ /widget-chunks/ {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/widget-chunk.php;
+    fastcgi_param HTTP_X_REAL_IP $remote_addr;
+    fastcgi_param HTTP_X_DINO_COUNTRY "";
     fastcgi_pass unix:/run/php/php8.2-fpm.sock;
 }
 ```
 
 `php/router.php` 只用于本机内置服务器。线上由 Nginx 直接执行独立的端点文件。
 
-PHP-FPM 需要启用 `proc_open` 以执行 HashWX 服务端校验和动态构建，并设置可执行的 `DINO_NODE`。FPM 的配置可使用绝对路径指向 D 盘或 Linux 上实际安装的位置。
+PHP-FPM 通过回环 HTTP 调用常驻 Node.js 服务。PHP 不需要为题图、PoW 或构建开启 `proc_open`。
 
 ## 🛠️ Node.js、Python、Java 或 Go
 
@@ -178,7 +190,7 @@ Node.js 使用 `node node/server.mjs` 启动。Python 安装 `python/requirement
 gunicorn --chdir python --bind 127.0.0.1:8082 --workers 2 server:application
 ```
 
-Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-1.0.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
+Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.0.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
 
 保持后端仅监听回环接口。为后端设置 `DINO_TRUSTED_PROXY=127.0.0.1`，并让代理覆盖同名请求头。示例使用 Node.js 的 8081 端口，Python 改为 8082。
 
@@ -243,8 +255,8 @@ def redeem(url, token):
     nonce = os.urandom(12)
     iv = base64.b64encode(nonce).decode()
     claims = {"site_key": "signup-web", "origin": "https://example.com", "audience": "accounts", "purpose": "signup"}
-    cipher = aead.encrypt(nonce, json.dumps({"token": token, **claims}).encode(), b"dino-v8|token|request||")
-    packet = {"v": 8, "iv": iv, "data": base64.b64encode(cipher).decode()}
+    cipher = aead.encrypt(nonce, json.dumps({"token": token, **claims}).encode(), b"dino-v9|token|request||")
+    packet = {"v": 9, "iv": iv, "data": base64.b64encode(cipher).decode()}
     req = Request(url.rstrip("/") + "/api/token", data=json.dumps(packet).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + secret,
@@ -255,7 +267,7 @@ def redeem(url, token):
     except HTTPError:
         return False
     plaintext = aead.decrypt(base64.b64decode(envelope["iv"]), base64.b64decode(envelope["data"]),
-                             ("dino-v8|token|response||" + iv).encode())
+                             ("dino-v9|token|response||" + iv).encode())
     return json.loads(plaintext).get("valid") is True
 ```
 
@@ -280,4 +292,4 @@ python tests/contract.py go
 
 契约测试使用临时 SQLite 数据库。发布前检查 `git status --short`，在 GitHub 打开仓库后确认 Actions 成功。
 
-升级已有实例后，可在管理后台点击「立即换代」并重新加载组件，使新增的弧形滑块和图标点选立即可用。部署时保留 `shared/slider-masks.json` 和 `shared/icon-names.json`。
+部署时保留 `shared/slider-masks.json`、`shared/icon-names.json` 和文字字形资源。

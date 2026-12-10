@@ -5,6 +5,7 @@ const {verify} = require('./hashwx.cjs');
 const port = Number(process.env.DINO_POW_PORT || 8787);
 let db;
 let delivery;
+let allowLoader;
 let loadWidget;
 let sitePolicy;
 if (process.env.DINO_DB) {
@@ -13,7 +14,7 @@ if (process.env.DINO_DB) {
     db = new DatabaseSync(process.env.DINO_DB);
     db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL;');
     db.exec(readFileSync(require('node:path').join(__dirname, '../shared/schema.sql'), 'utf8'));
-    ({delivery} = require('./delivery.cjs'));
+    ({delivery, allowLoader} = require('./delivery.cjs'));
     ({loadWidget} = require('./loader.cjs'));
     ({sitePolicy} = require('./site-policy.cjs'));
 }
@@ -38,8 +39,10 @@ const server = createServer(async (request, response) => {
             return reply(response, result.status, result.body);
         }
         if (url.pathname === '/loader' && db) {
-            const body = await loadWidget(db, process.env.DINO_DB);
-            response.writeHead(200, {'Content-Type': 'application/javascript', 'Cache-Control': 'no-cache'});
+            if (!allowLoader(db, url.searchParams.get('ip') || '127.0.0.1')) return reply(response, 429, {error: 'rate_limited'});
+            const body = loadWidget(db, process.env.DINO_DB);
+            if (!body) return reply(response, 503, {error: 'widget_preparing'});
+            response.writeHead(200, {'Content-Type': 'application/javascript', 'Cache-Control': 'no-store'});
             return response.end(body);
         }
         if (url.pathname === '/board' && db) {

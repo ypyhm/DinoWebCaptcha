@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS widget_delivery (
 CREATE INDEX IF NOT EXISTS widget_delivery_expiry ON widget_delivery(expires);
 CREATE TABLE IF NOT EXISTS widget_protected_generations_v8_split (generation TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS widget_protected_generations_v8 (generation TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS widget_protocol_v9 (generation TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS widget_wire_formats (
   generation TEXT PRIMARY KEY, format TEXT NOT NULL UNIQUE
 ) STRICT;
@@ -117,6 +118,16 @@ CREATE TABLE IF NOT EXISTS scoped_tokens (
   audience TEXT NOT NULL, mode TEXT NOT NULL, expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS scoped_token_expiry ON scoped_tokens(expires);
+CREATE TABLE IF NOT EXISTS challenge_scope_v9 (
+  id TEXT PRIMARY KEY, site_key TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT NOT NULL,
+  audience TEXT NOT NULL, flow TEXT NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS challenge_scope_v9_expiry ON challenge_scope_v9(expires);
+CREATE TABLE IF NOT EXISTS scoped_tokens_v9 (
+  hash TEXT PRIMARY KEY, site_key TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT NOT NULL,
+  audience TEXT NOT NULL, mode TEXT NOT NULL, flow TEXT NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS scoped_token_v9_expiry ON scoped_tokens_v9(expires);
 CREATE TABLE IF NOT EXISTS request_load (
   second INTEGER PRIMARY KEY, requests INTEGER NOT NULL
 ) STRICT;
@@ -135,6 +146,7 @@ CREATE TABLE IF NOT EXISTS widget_ticket_source (
   salt TEXT PRIMARY KEY, source TEXT NOT NULL, expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS widget_ticket_source_expiry ON widget_ticket_source(expires);
+CREATE INDEX IF NOT EXISTS widget_ticket_source_address ON widget_ticket_source(source, expires);
 
 CREATE TABLE IF NOT EXISTS challenge_timing (
   id TEXT PRIMARY KEY, shown_ms INTEGER NOT NULL, expires INTEGER NOT NULL

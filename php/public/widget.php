@@ -10,10 +10,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
     return;
 }
 try {
-    [$status,$body] = Api::powRequest('loader',[]);
+    $ip = Api::resourceAddress();
+    [$status,$body] = Api::powRequest('loader',['ip' => $ip]);
     http_response_code($status);
-    header('Content-Type: application/javascript; charset=utf-8');
-    if ($status === 200) echo $body;
+    header('Content-Type: ' . ($status === 200 ? 'application/javascript; charset=utf-8' : 'application/json'));
+    echo $body;
 } catch (Throwable $error) {
     http_response_code(503);
 }

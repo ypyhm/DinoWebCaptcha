@@ -36,12 +36,14 @@ function png(width, height, pixel, alpha = false) {
     ]).toString('base64');
 }
 
-function curveAt(points, u, bend) {
+function curveAt(points, u) {
     const index = Math.min(2, Math.floor(u * 3));
     const t = u * 3 - index;
     const smooth = t * t * (3 - 2 * t);
-    return 75 + bend * (points[index] + (points[index + 1] - points[index]) * smooth);
+    return 75 + points[index] + (points[index + 1] - points[index]) * smooth;
 }
+
+const mix = (color, target, alpha) => color.map((value, i) => Math.round(value + (target[i] - value) * alpha));
 
 export function makeBoard(mode, rgb, scatter = 0) {
     if (!['slider','slider-v2','curve','text','icon'].includes(mode)) throw new Error('Unsupported mode');
@@ -84,9 +86,12 @@ export function makeBoard(mode, rgb, scatter = 0) {
         const image = png(W, H, (px, py) => {
             const dx = px + 0.5 - x - size / 2;
             const dy = py + 0.5 - top - size / 2;
-            if (Math.abs(dx) < size && Math.abs(dy) < size &&
-                inside(cos * dx + sin * dy + size / 2, -sin * dx + cos * dy + size / 2)) return ink;
-            return texture(px, py);
+            const color = texture(px, py);
+            const sx = cos * dx + sin * dy + size / 2;
+            const sy = -sin * dx + cos * dy + size / 2;
+            if (!inside(sx, sy)) return color;
+            const rim = !inside(sx + 1, sy) || !inside(sx, sy - 1);
+            return mix(color, rim ? [232, 240, 244] : ink, rim ? 0.38 : 0.37 + 0.12 * Math.sin((sx + sy) / 8));
         });
         const piece = png(size, size, (px, py) => {
             if (!inside(px + 0.5, py + 0.5)) return [0, 0, 0, 0];
@@ -97,13 +102,17 @@ export function makeBoard(mode, rgb, scatter = 0) {
         return [{image, piece, y, size, tilt, ...(bend ? {bend} : {})}, x];
     }
     if (mode === 'curve') {
-        const bend = randomInt(72, 209) / 4 * (randomInt(2) ? -1 : 1);
-        const curve = [0, randomInt(5, 11) / 10, -randomInt(3, 8) / 10, 0];
+        const heights = [randomInt(64, 201) / 4, randomInt(64, 201) / 4];
+        const curve = [0, heights[0], -heights[1], 0];
+        const guides = [curve, [12, -25, 9, -18], [-14, 7, 24, 13]];
         const image = png(W, H, (x, y) => {
             const u = (x - 20) / 260;
-            return u >= 0 && u <= 1 && Math.abs(y - curveAt(curve, u, bend)) < 2 ? ink : texture(x, y);
+            const color = texture(x, y);
+            if (u < 0 || u > 1) return color;
+            const line = guides.findIndex(points => Math.abs(y - curveAt(points, u)) < 1.8);
+            return line < 0 ? color : mix(color, line === 0 ? ink : [225, 235, 245], line === 0 ? .68 : .32);
         });
-        return [{image, curve}, bend];
+        return [{image}, heights];
     }
     if (mode === 'text') {
         const count = randomInt(6, Math.min(9, textCharacters.length) + 1);
@@ -119,7 +128,7 @@ export function makeBoard(mode, rgb, scatter = 0) {
         const hintPositions = prompt.map((_, index) => ({x: textHintInset + index * textHintCell + hintCenter, y: hintCenter}));
         const hint = renderTextGlyphs(prompt, hintPositions, () => [255, 255, 255],
             {width: hintWidth, height: textHintCell, hint: true});
-        return [{image, prompt, hint_strip: png(hintWidth, textHintCell, hint)}, targets.map(index => positions[index])];
+        return [{image, target_count: prompt.length, hint_strip: png(hintWidth, textHintCell, hint)}, targets.map(index => positions[index])];
     }
     const available = Object.keys(iconNames);
     const letters = Array.from({length: 8}, () => available.splice(randomInt(available.length), 1)[0]);
@@ -139,18 +148,27 @@ export function makeBoard(mode, rgb, scatter = 0) {
         const on = masks[letters[index]][Math.floor(sy + 24)]?.[Math.floor(sx + 24)];
         return on === '1' && Math.abs(sy - cover) > 0.8 ? ink : texture(x, y);
     });
-    return [{image, prompt: targets.map(i => iconNames[letters[i]])}, targets];
+    const hint = png(textHintInset * 2 + targets.length * textHintCell, textHintCell, (x, y) => {
+        const index = Math.floor((x - textHintInset) / textHintCell);
+        const mask = masks[letters[targets[index]]];
+        const left = (x - textHintInset) % textHintCell - 2;
+        return mask?.[y - 2]?.[left] === '1' ? ink : [255, 255, 255];
+    });
+    return [{image, target_count: targets.length, hint_strip: hint}, targets.map(index => ({
+        x: Math.floor(index % 4 * 75 + 37.5 + variants[index].dx),
+        y: Math.floor(Math.floor(index / 4) * 75 + 37.5 + variants[index].dy),
+    }))];
 }
 
 export function matches(mode, expected, answer) {
-    if (mode === 'slider' || mode === 'slider-v2' || mode === 'curve') return Number.isFinite(answer) && Math.abs(answer - expected) <= 2.5;
+    if (mode === 'slider' || mode === 'slider-v2') return Number.isFinite(answer) && Math.abs(answer - expected) <= 1.25;
+    if (mode === 'curve') return Array.isArray(answer) && Array.isArray(expected) && answer.length === 2 && expected.length === 2 &&
+        answer.every((value, i) => Number.isFinite(value) && Math.abs(value - expected[i]) <= 2);
     if (!Array.isArray(answer) || answer.length !== expected.length) return false;
     return answer.every((point, i) => {
         const {x, y} = point ?? {};
         if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= W || y < 0 || y >= H) return false;
         const target = expected[i];
-        return mode === 'text' && target && typeof target === 'object' ?
-            (x - target.x) ** 2 + (y - target.y) ** 2 <= 25 ** 2 :
-            Math.floor(y / 75) * 4 + Math.floor(x / 75) === target;
+        return (x - target.x) ** 2 + (y - target.y) ** 2 <= 25 ** 2;
     });
 }

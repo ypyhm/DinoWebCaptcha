@@ -13,8 +13,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !is_string($path) ||
     return;
 }
 try {
-    $ip = $_SERVER['REMOTE_ADDR'] ?? '';
-    if ($ip === getenv('DINO_TRUSTED_PROXY') && filter_var($_SERVER['HTTP_X_REAL_IP'] ?? '',FILTER_VALIDATE_IP)) $ip = $_SERVER['HTTP_X_REAL_IP'];
+    $ip = Api::resourceAddress();
     [$status, $body] = Api::powRequest('bundle', ['generation' => $ids[1],
         'salt' => $_SERVER['HTTP_X_DINO_SALT'] ?? '', 'nonce' => $_SERVER['HTTP_X_DINO_NONCE'] ?? '',
         'algorithm' => $_SERVER['HTTP_X_DINO_POW'] ?? '', 'ip' => $ip, 'format' => $_SERVER['HTTP_X_DINO_FORMAT'] ?? '']);

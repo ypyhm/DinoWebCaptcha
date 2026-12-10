@@ -1,8 +1,8 @@
 'use strict';
 
-const {createHash, randomBytes} = require('node:crypto');
+const {createHash, createHmac, randomBytes, randomInt, timingSafeEqual} = require('node:crypto');
 
-const modes = ['slider', 'slider-v2', 'curve', 'text', 'icon'];
+const modes = ['slider', 'slider-v2', 'curve', 'icon', 'text'];
 const name = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/;
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const validName = value => typeof value === 'string' && name.test(value);
@@ -17,31 +17,38 @@ function canonicalOrigin(value) {
 
 function sitePolicy(db, input, reputationSubject) {
     const origin = canonicalOrigin(input.origin);
-    const key = input.site_key ?? 'default';
+    const key = input.site_key;
     const purpose = input.purpose ?? 'verify';
-    const requested = ['click', 'auto', undefined].includes(input.mode) ? 'auto' : input.mode;
-    if (!origin || !validName(key) || !validName(purpose) || (requested !== 'auto' && !modes.includes(requested))) {
+    if (!origin || !validName(key) || !validName(purpose) ||
+        (input.mode !== undefined && input.mode !== 'auto') || input.allowed_modes !== undefined) {
         throw fail(400, 'invalid_site_context');
     }
     const site = db.prepare('SELECT * FROM captcha_sites WHERE site_key=?').get(key);
-    const provisioned = db.prepare('SELECT 1 FROM captcha_sites LIMIT 1').get();
-    if ((site && (site.origin !== origin || !JSON.parse(site.purposes).includes(purpose))) ||
-        (!site && (provisioned || key !== 'default'))) throw fail(403, 'site_not_allowed');
-    const allowed = site ? JSON.parse(site.allowed_modes) : modes;
-    const preferred = input.allowed_modes ?? allowed;
-    if (!Array.isArray(preferred) || !preferred.length || preferred.length > modes.length ||
-        preferred.some(mode => !allowed.includes(mode))) throw fail(403, 'mode_not_allowed');
-    if (requested !== 'auto' && !preferred.includes(requested)) throw fail(403, 'mode_not_allowed');
+    if (!site || site.origin !== origin || !JSON.parse(site.purposes).includes(purpose)) throw fail(403, 'site_not_allowed');
+    const allowed = JSON.parse(site.allowed_modes);
     const now = Math.floor(Date.now() / 1000);
+    const {flow, flow_exp: expires, flow_proof: proof} = input;
+    if (flow !== undefined || expires !== undefined || proof !== undefined) {
+        if (typeof flow !== 'string' || !/^[0-9a-f]{32}$/.test(flow) ||
+            !Number.isSafeInteger(expires) || expires <= now || expires > now + 180 ||
+            typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) throw fail(403, 'invalid_business_binding');
+        const credential = db.prepare('SELECT auth_hash FROM captcha_app_credentials WHERE site_key=?').get(key)?.auth_hash;
+        if (!credential) throw fail(403, 'invalid_business_binding');
+        const expected = createHmac('sha256', Buffer.from(credential, 'hex'))
+            .update(['dino-v9-flow', key, purpose, origin, flow, expires].join('|')).digest();
+        if (!timingSafeEqual(expected, Buffer.from(proof, 'hex'))) throw fail(403, 'invalid_business_binding');
+    }
     const qps = db.prepare('SELECT coalesce(sum(requests),0)/5.0 AS qps FROM request_load WHERE second>?').get(now - 5).qps;
     const pressure = qps >= 100 ? 2 : Number(qps >= 30);
-    const ordered = modes.filter(mode => preferred.includes(mode));
-    const available = requested === 'auto' ? ordered : [requested];
+    const ordered = modes.filter(mode => allowed.includes(mode));
+    if (!ordered.length) throw fail(403, 'mode_not_allowed');
     const score = reputationSubject ? db.prepare('SELECT score FROM reputation WHERE subject=? AND expires>?')
         .get(reputationSubject, now)?.score ?? 0 : 0;
     const risk = score >= 12 ? 2 : Number(score >= 8);
-    const chosen = Math.min(available.length - 1, pressure + risk);
-    return {mode: available[chosen], site_key: key, purpose, origin, audience: site?.audience ?? origin, pressure};
+    const strongest = ordered.at(-1);
+    const available = strongest === 'text' && ordered.includes('icon') && pressure + risk === 0
+        ? ['text', 'icon'] : [strongest];
+    return {mode: available[randomInt(available.length)], site_key: key, purpose, origin, audience: site.audience, pressure, flow: flow ?? ''};
 }
 
 function putSite(db, input) {

@@ -1,13 +1,12 @@
 # 🧩 DinoWebCaptcha
 
-六种验证码，提供 PHP、Node.js、Python、Java 和 Go 后端。五个版本共用 HTTP 协议、SQLite 数据表和 Node.js 动态 JS 构建器。选一个验证后端即可。
+五种验证码，提供 PHP、Node.js、Python、Java 和 Go 后端。五个版本共用 HTTP 协议、SQLite 数据表和 Node.js 动态 JS 构建器。选一个验证后端即可。
 
 | 模式 | 参数 | 操作 |
 | --- | --- | --- |
 | 直线滑块 V1 | `slider` | 拖动滑条，让拼图块对齐缺口 |
 | 弧形滑块 V2 | `slider-v2` | 沿弧线拖动并旋转拼图块，使其对齐缺口 |
-| 点击 | `click` | 点击按钮完成基础验证 |
-| 曲线 | `curve` | 拖动滑条，使虚线与题图曲线重合 |
+| 曲线 | `curve` | 分别调整两条滑杆，使虚线与深色实线重合 |
 | 文字点选 | `text` | 按提示依次点击 3–4 个汉字 |
 | 图标点选 | `icon` | 根据提示依次点击三个图标 |
 
@@ -37,7 +36,7 @@ python python/server.py
 
 # Java 21+ 和 Maven 3.9+
 mvn -f java/pom.xml package
-java -Djava.awt.headless=true -jar java/target/dinocaptcha-1.0.0.jar
+java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.0.0.jar
 
 # Go 1.26+
 mkdir -p var
@@ -62,7 +61,6 @@ mkdir -p var
   DinoCaptcha.mount('#captcha', {
     siteKey: 'signup-web',
     purpose: 'signup',
-    mode: 'auto',
     onSuccess(token) {
       document.querySelector('#captcha-token').value = token;
       document.querySelector('#submit').disabled = false;
@@ -71,7 +69,7 @@ mkdir -p var
 </script>
 ```
 
-先登记示例中的站点密钥和用途。本地开发可省略 `siteKey` 和 `purpose`，使用默认站点。业务后端在执行受保护的操作前调用 `POST /api/token`，核对站点、用途、来源和受众。令牌有效期为 120 秒，可核销一次。 [部署指南](docs/DEPLOYMENT.md) · [接口协议](docs/API.md)
+先在管理后台登记站点、Origin 和用途，开发环境也需要登记。业务后端在执行受保护操作前使用应用密钥核销令牌，并核对站点、用途和受众。令牌有效期为 120 秒，可核销一次。 [部署指南](docs/DEPLOYMENT.md) · [接口协议](docs/API.md)
 
 可在同一页面挂载多个组件，每次调用 `DinoCaptcha.mount()` 时指定各自的容器、`siteKey`、`purpose` 和 `onSuccess`。应用后端使用对应的 `app_secret` 核销令牌。应用策略与密钥可在管理后台的「应用管理」中维护。
 
@@ -91,7 +89,7 @@ mkdir -p var
 
 浏览器在初始化时逐项加密并上传 17 项环境信号与 7 项原始指纹字段。服务端在解密后计算信誉评分使用的指纹摘要。来源 IP 变化会增加会话限流消耗。
 
-初始化直接下发工作量证明参数。浏览器完成证明后获取题面。来源和设备的短期信誉分会调整工作量难度。本项目使用多维限流和一次性会话。默认每代运行一小时，提前 10 分钟开始下发新代。当前代累计 500 次成功验证后换代。生产环境运行 `npm run rotate`，即使没有 Widget 请求也会自动检查。旧代在过渡期可继续初始化，计入额外的 IP 限流权重，已签发的短期会话可正常完成。点击模式适合低风险交互，本身无法区分真人与脚本。
+初始化直接下发工作量证明参数。浏览器完成证明后获取题面。来源和设备的短期信誉分会调整工作量难度。本项目使用多维限流和一次性会话。默认每代运行一小时，提前 10 分钟开始下发新代。当前代累计 500 次成功验证后换代。生产环境运行 `npm run rotate`，即使没有 Widget 请求也会自动检查。旧代在过渡期可继续初始化，计入额外的 IP 限流权重，已签发的短期会话可正常完成。题图变化用于提高自动求解的成本。高价值业务应叠加业务会话约束、频率控制或独立的机器人防护。
 
 HashWX 1.0.0 的独立许可、来源和对应源码见 [第三方组件说明](vendor/hashwx/README.md)。
 

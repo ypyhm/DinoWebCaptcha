@@ -81,12 +81,12 @@ async function verifyInitialization() {
             request = [url.href, JSON.parse(options.body)];
             return {ok: false, json: async () => ({error: 'invalid_site_context'})};
         }}, {timeout: 1000});
-    await runtime.boot(root, {}).reset();
+    await runtime.boot(root, {siteKey: "fixture"}).reset();
     assert.ok(request, `Built widget did not initialize: ${root.panel.children?.[0]?.textContent}`);
     const [url, packet] = request;
     assert.equal(url, 'https://captcha.example/api/init');
     assert.equal(packet.generation, generation);
-    assert.equal(packet.v, 8);
+    assert.equal(packet.v, 9);
     assert.equal(Buffer.from(packet.iv, 'base64').length, 12);
     assert.ok(Buffer.from(packet.client, 'base64').length > 50);
     assert.ok(Buffer.from(packet.data, 'base64').length > 100);

@@ -51,6 +51,7 @@
         incorrect_answer: '答案有误，请换题',
         invalid_session_proof: '验证会话已失效，请换题',
         invalid_site_context: '站点验证配置无效',
+        invalid_business_binding: '业务验证已失效，请重新开始',
         site_not_allowed: '当前站点或验证用途未启用',
         mode_not_allowed: '当前验证方式未启用',
         invalid_proof: '工作量校验失败，请重试',
@@ -59,7 +60,7 @@
         generation_expired: '验证资源已换代，请刷新页面',
         rate_limited: '请求过于频繁，请稍后再试',
     };
-    const instructions = { slider: '拖动滑条对齐缺口', 'slider-v2': '沿弧线拖动滑块对齐缺口', curve: '拖动滑条，使虚线与实线重合', text: '按顺序点击', icon: '按顺序点击图标' };
+    const instructions = { slider: '拖动滑条对齐缺口', 'slider-v2': '沿弧线拖动滑块对齐缺口', curve: '分别调整两条滑杆，使虚线与深色实线重合', text: '按顺序点击', icon: '按顺序点击图标' };
 
     runtime.parts.widget = {methods: {
         __MN_to64__(bytes) {
@@ -121,13 +122,13 @@
         async __MN_sealRequest__(stage, body, session) {
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const innerIv = crypto.getRandomValues(new Uint8Array(12));
-            const aad = `dino-v8|${stage}|request|${session.id}|`;
+            const aad = `dino-v9|${stage}|request|${session.id}|`;
             const data = await messageCodec.seal(session.key, aad, iv, innerIv, encode(JSON.stringify(body)));
-            return {v: 8, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
+            return {v: 9, id: session.id, iv: this.__MN_to64__(iv), data: this.__MN_to64__(data)};
         },
 
         async __MN_openResponse__(stage, session, requestIv, envelope) {
-            const aad = `dino-v8|${stage}|response|${session.id}|${requestIv}`;
+            const aad = `dino-v9|${stage}|response|${session.id}|${requestIv}`;
             const plaintext = await messageCodec.open(session.key, aad, from64(envelope.iv), from64(envelope.data));
             return JSON.parse(new TextDecoder().decode(plaintext));
         },
@@ -142,7 +143,7 @@
             items.wasm = items.wasm && !runtime.sha256Pow && await canUseHashwx(base, signal);
             const entries = await Promise.all(Object.entries(items).map(async ([name, value]) => {
                 const iv = crypto.getRandomValues(new Uint8Array(12));
-                const aad = 'dino-v8|environment|' + runtime.generation + '|' + name;
+                const aad = 'dino-v9|environment|' + runtime.generation + '|' + name;
                 const bytes = await messageCodec.sealItem(key, aad, iv, encode(JSON.stringify(value)));
                 return [name, this.__MN_to64__(packMessageLayer(iv, bytes))];
             }));
@@ -222,9 +223,9 @@
             background.src = 'data:image/png;base64,' + board.image;
             const piece = board.piece ? new Image() : null;
             if (piece) piece.src = 'data:image/png;base64,' + board.piece;
-            const hint = board.mode === 'text' && board.hint_strip ? new Image() : null;
+            const hint = board.hint_strip ? new Image() : null;
             if (hint) {
-                hint.alt = board.prompt.join('、');
+                hint.alt = '需要按顺序点击的' + (board.mode === 'text' ? '字符' : '图标');
                 hint.style.cssText = 'display:block;max-width:100%;height:auto;border-radius:4px';
                 hint.src = 'data:image/png;base64,' + board.hint_strip;
             }
@@ -236,7 +237,7 @@
             container.append(canvas);
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
-                const targetCount = board.prompt.length;
+                const targetCount = board.target_count;
                 context.drawImage(background, 0, 0);
                 canvas.addEventListener('click', event => {
                     if (clicks.length === targetCount) return;
@@ -250,13 +251,18 @@
                 });
                 return () => clicks.length === targetCount ? clicks : null;
             }
-            const input = document.createElement('input');
-            input.type = 'range';
-            input.setAttribute('aria-label', instructions[board.mode]);
-            input.min = piece ? '0' : '-60';
-            input.max = piece ? String(300 - board.size) : '60';
-            input.step = '.25';
-            input.value = '0';
+            const slider = (label, maximum) => {
+                const input = document.createElement('input');
+                input.type = 'range';
+                input.setAttribute('aria-label', label);
+                input.min = '0';
+                input.max = String(maximum);
+                input.step = '.25';
+                input.value = '0';
+                return input;
+            };
+            const input = slider(piece ? instructions[board.mode] : '左侧曲线高度', piece ? 300 - board.size : 52);
+            const second = piece ? null : slider('右侧曲线深度', 52);
             function draw() {
                 context.drawImage(background, 0, 0);
                 const value = Number(input.value);
@@ -283,26 +289,31 @@
                     context.setLineDash([6, 4]);
                     context.strokeStyle = '#fff';
                     context.lineWidth = 2;
-                    const points = board.curve;
+                    const points = [0, value, -Number(second.value), 0];
                     context.moveTo(20, 75);
                     for (let index = 0; index < points.length - 1; index++) {
                         const width = 260 / (points.length - 1);
                         const start = 20 + index * width;
                         const end = start + width;
-                        context.bezierCurveTo(start + width / 3, 75 + value * points[index],
-                            end - width / 3, 75 + value * points[index + 1], end, 75 + value * points[index + 1]);
+                        context.bezierCurveTo(start + width / 3, 75 + points[index],
+                            end - width / 3, 75 + points[index + 1], end, 75 + points[index + 1]);
                     }
                     context.stroke();
                 }
             }
             input.addEventListener('input', draw);
             container.append(input);
+            if (second) {
+                second.addEventListener('input', draw);
+                container.append(second);
+            }
             draw();
-            return () => Number(input.value);
+            return () => second ? [Number(input.value), Number(second.value)] : Number(input.value);
         },
 
-        __MN_mount__(target, {mode = 'auto', siteKey = 'default', purpose = 'verify', allowedModes, base = defaultBase, onSuccess = () => {}} = {}) {
+        __MN_mount__(target, {siteKey, purpose = 'verify', binding, base = defaultBase, onSuccess = () => {}} = {}) {
             const methods = this;
+            if (typeof siteKey !== 'string' || !siteKey) throw new Error('请设置已登记的 siteKey');
             const url = new URL(base, document.baseURI);
             if (!url.pathname.endsWith('/')) url.pathname += '/';
             if (url.origin !== location.origin) throw new Error('Captcha must be served through the page origin');
@@ -325,7 +336,8 @@
                 }
                 try {
                     if (!window.isSecureContext || !crypto.subtle) throw new Error('请通过 HTTPS 加载验证');
-                    const init = await methods.__MN_init__(url, {mode, site_key: siteKey, purpose, allowed_modes: allowedModes}, signal);
+                    const init = await methods.__MN_init__(url, {site_key: siteKey, purpose,
+                        flow: binding?.flow, flow_exp: binding?.flow_exp, flow_proof: binding?.flow_proof}, signal);
                     const key = from64(init.key);
                     const session = {id: init.id, key};
                     status.textContent = '正在检查验证请求…';
@@ -343,8 +355,7 @@
                         } catch (err) { error(err.message); }
                     }
                     const answer = await methods.__MN_render__(board, panel, signal);
-                    const hasHint = board.mode === 'text' && board.hint_strip;
-                    status.textContent = instructions[board.mode] + (board.prompt && !hasHint ? '「' + board.prompt.join('、') + '」' : '');
+                    status.textContent = instructions[board.mode];
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();
                         if (value === null) return;

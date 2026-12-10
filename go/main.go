@@ -21,6 +21,7 @@ import (
 	"hash"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,7 +47,6 @@ type protocol struct {
 type server struct {
 	root, database, secret string
 	config                 protocol
-	art                    boardArt
 	db                     *sql.DB
 }
 
@@ -88,15 +88,6 @@ func openServer() (*server, error) {
 		return nil, errors.New("DINO_SECRET must contain at least 32 bytes")
 	}
 	if err = readJSON(filepath.Join(root, "shared/protocol.json"), &s.config); err != nil {
-		return nil, err
-	}
-	if err = readJSON(filepath.Join(root, "shared/glyphs.json"), &s.art.glyphs); err != nil {
-		return nil, err
-	}
-	if err = readJSON(filepath.Join(root, "shared/slider-masks.json"), &s.art.masks); err != nil {
-		return nil, err
-	}
-	if err = readJSON(filepath.Join(root, "shared/icon-names.json"), &s.art.icons); err != nil {
 		return nil, err
 	}
 	schema, err := os.ReadFile(filepath.Join(root, "shared/schema.sql"))
@@ -168,7 +159,7 @@ type envelope struct {
 }
 
 func aad(stage, direction, id, nonce string) []byte {
-	return []byte("dino-v8|" + stage + "|" + direction + "|" + id + "|" + nonce)
+	return []byte("dino-v9|" + stage + "|" + direction + "|" + id + "|" + nonce)
 }
 
 func messageLayer(key []byte, id string, index int, context, iv, data []byte, decrypt bool) ([]byte, error) {
@@ -304,31 +295,26 @@ func (s *server) protect(r *http.Request, stage string, input payload, now int64
 	} else if stage == "token" {
 		id = ""
 		auth := r.Header.Get("Authorization")
-		provided, expected := sha(auth), sha("Bearer "+s.secret)
-		serviceSecret := s.secret
-		if subtle.ConstantTimeCompare(provided[:], expected[:]) != 1 {
-			appSecret, ok := strings.CutPrefix(auth, "Bearer dino_app_")
-			if !ok || !idPattern.MatchString(appSecret) {
-				return envelope{}, nil, fail(401, "unauthorized")
-			}
-			credential = hex.EncodeToString(provided[:])
-			var registered int
-			err := s.db.QueryRowContext(r.Context(), "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", credential).Scan(&registered)
-			if errors.Is(err, sql.ErrNoRows) {
-				return envelope{}, nil, fail(401, "unauthorized")
-			}
-			if err != nil {
-				return envelope{}, nil, err
-			}
-			serviceSecret = strings.TrimPrefix(auth, "Bearer ")
+		appSecret, ok := strings.CutPrefix(auth, "Bearer dino_app_")
+		if !ok || !idPattern.MatchString(appSecret) {
+			return envelope{}, nil, fail(401, "unauthorized")
 		}
-		sum := sha("dino-token-v1|" + serviceSecret)
+		credential = digest(auth)
+		var registered int
+		err := s.db.QueryRowContext(r.Context(), "SELECT 1 FROM captcha_app_credentials WHERE auth_hash=?", credential).Scan(&registered)
+		if errors.Is(err, sql.ErrNoRows) {
+			return envelope{}, nil, fail(401, "unauthorized")
+		}
+		if err != nil {
+			return envelope{}, nil, err
+		}
+		sum := sha("dino-token-v1|" + strings.TrimPrefix(auth, "Bearer "))
 		key = sum[:]
 	} else {
 		if !idPattern.MatchString(id) {
 			return envelope{}, nil, fail(400, "invalid_id")
 		}
-		err := s.db.QueryRowContext(r.Context(), "SELECT key FROM challenges WHERE id=? AND expires>?", id, now).Scan(&key)
+		err := s.db.QueryRowContext(r.Context(), "SELECT key FROM challenges WHERE id=? AND expires>? AND substr(id,1,16) IN (SELECT generation FROM widget_protocol_v9)", id, now).Scan(&key)
 		if errors.Is(err, sql.ErrNoRows) {
 			return envelope{}, nil, fail(409, "challenge_unavailable")
 		}
@@ -404,10 +390,50 @@ type riskPolicy struct {
 
 var countryPattern = regexp.MustCompile(`^[A-Z]{2}$`)
 
+func canonicalIP(value string) string {
+	ip := net.ParseIP(value)
+	if ip == nil {
+		return ""
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	groups := make([]string, 8)
+	for i := range groups {
+		groups[i] = hex.EncodeToString(ip[i*2 : i*2+2])
+	}
+	return strings.Join(groups, ":")
+}
+
+func fingerprintWire(value any) string {
+	switch item := value.(type) {
+	case nil:
+		return "n"
+	case []any:
+		parts := make([]string, len(item))
+		for i, value := range item {
+			parts[i] = fingerprintWire(value)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	case string:
+		return "s" + base64.StdEncoding.EncodeToString([]byte(item))
+	case bool:
+		if item {
+			return "t"
+		}
+		return "f"
+	case float64:
+		return fmt.Sprintf("d%016x", math.Float64bits(item+0))
+	default:
+		panic("invalid fingerprint item")
+	}
+}
+
 func (s *server) requestAddress(r *http.Request) string {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip == os.Getenv("DINO_TRUSTED_PROXY") && net.ParseIP(r.Header.Get("X-Real-IP")) != nil {
-		return r.Header.Get("X-Real-IP")
+	ip = canonicalIP(ip)
+	if ip != "" && ip == canonicalIP(os.Getenv("DINO_TRUSTED_PROXY")) && net.ParseIP(r.Header.Get("X-Real-IP")) != nil {
+		return canonicalIP(r.Header.Get("X-Real-IP"))
 	}
 	return ip
 }
@@ -416,9 +442,10 @@ func (s *server) risk(r *http.Request, now int64, enqueue bool) (riskPolicy, err
 	ctx := r.Context()
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	country := ""
-	if ip == os.Getenv("DINO_TRUSTED_PROXY") {
+	ip = canonicalIP(ip)
+	if ip != "" && ip == canonicalIP(os.Getenv("DINO_TRUSTED_PROXY")) {
 		if forwarded := r.Header.Get("X-Real-IP"); net.ParseIP(forwarded) != nil {
-			ip = forwarded
+			ip = canonicalIP(forwarded)
 		}
 		if code := r.Header.Get("X-Dino-Country"); code != "XX" && countryPattern.MatchString(code) {
 			country = code
@@ -455,7 +482,7 @@ func (s *server) risk(r *http.Request, now int64, enqueue bool) (riskPolicy, err
 func (s *server) initialize(ctx context.Context, input payload, now int64, risk riskPolicy, transportKey []byte) (map[string]any, error) {
 	generation := input.text("generation")
 	selected := make(payload)
-	for _, field := range []string{"mode", "site_key", "purpose", "origin", "allowed_modes"} {
+	for _, field := range []string{"mode", "site_key", "purpose", "origin", "allowed_modes", "flow", "flow_exp", "flow_proof"} {
 		if value, exists := input[field]; exists {
 			selected[field] = value
 		}
@@ -465,6 +492,7 @@ func (s *server) initialize(ctx context.Context, input payload, now int64, risk 
 	var scope struct {
 		Mode, Purpose, Origin, Audience, Error string
 		SiteKey                                string `json:"site_key"`
+		Flow                                   string
 		Pressure                               int
 	}
 	if err != nil || json.Unmarshal(bytes, &scope) != nil {
@@ -478,7 +506,7 @@ func (s *server) initialize(ctx context.Context, input payload, now int64, risk 
 		return nil, fail(409, "generation_expired")
 	}
 	var retired sql.NullInt64
-	err = s.db.QueryRowContext(ctx, "SELECT retired FROM js_generations WHERE id=? AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", generation, now).Scan(&retired)
+	err = s.db.QueryRowContext(ctx, "SELECT retired FROM js_generations WHERE id=? AND id IN (SELECT generation FROM widget_protocol_v9) AND coalesce(retired,created+(SELECT lifetime FROM runtime_policy))>?", generation, now).Scan(&retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fail(409, "generation_expired")
 	}
@@ -499,14 +527,14 @@ func (s *server) initialize(ctx context.Context, input payload, now int64, risk 
 	err = s.db.QueryRowContext(ctx, "SELECT fp_limit FROM runtime_policy").Scan(&limit)
 	var result map[string]any
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO challenge_scope VALUES(?,?,?,?,?,?)", id, scope.SiteKey, scope.Purpose, scope.Origin, scope.Audience, now+180)
+		_, err = s.db.ExecContext(ctx, "INSERT INTO challenge_scope_v9 VALUES(?,?,?,?,?,?,?)", id, scope.SiteKey, scope.Purpose, scope.Origin, scope.Audience, scope.Flow, now+180)
 	}
 	if err == nil {
 		result, err = s.issueGate(ctx, input, transportKey, generation, id, now, risk.ip, limit, scope.Pressure)
 	}
 	if err != nil {
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM challenges WHERE id=?", id)
-		_, _ = s.db.ExecContext(ctx, "DELETE FROM challenge_scope WHERE id=?", id)
+		_, _ = s.db.ExecContext(ctx, "DELETE FROM challenge_scope_v9 WHERE id=?", id)
 		return nil, err
 	}
 	result["id"], result["key"], result["mode"] = id, base64.StdEncoding.EncodeToString(key), mode
@@ -676,7 +704,7 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		if err != nil || len(value) > 512 || len(packet) <= 28 {
 			return nil, fail(400, "invalid_client_data")
 		}
-		return messageLayer(key, generation, 0, []byte("dino-v8|environment|"+generation+"|"+name), packet[:12], packet[12:], true)
+		return messageLayer(key, generation, 0, []byte("dino-v9|environment|"+generation+"|"+name), packet[:12], packet[12:], true)
 	}
 	environment := make(map[string]bool, len(s.config.Probes))
 	for _, name := range s.config.Probes {
@@ -695,8 +723,7 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		}
 		parts = append(parts, part)
 	}
-	wire, _ := json.Marshal(parts)
-	fingerprint := digest(string(wire))
+	fingerprint := digest(fingerprintWire(parts))
 	if !environment["wasm"] {
 		var enabled int
 		if err := s.db.QueryRowContext(ctx, "SELECT sha256_compat FROM pow_compatibility WHERE id=1").Scan(&enabled); err != nil {
@@ -777,15 +804,12 @@ func (s *server) verify(ctx context.Context, data payload, id string, now int64)
 	}
 	defer tx.Rollback()
 	token := hex.EncodeToString(randomBytes(32))
-	if stored, err := tx.ExecContext(ctx, "INSERT INTO scoped_tokens SELECT ?,site_key,purpose,origin,audience,?,? FROM challenge_scope WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)", digest(token), mode, now+120, id, now); err != nil {
+	if stored, err := tx.ExecContext(ctx, "INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)", digest(token), mode, now+120, id, now); err != nil {
 		return nil, err
 	} else if count, err := stored.RowsAffected(); err != nil || count != 1 {
 		return nil, fail(409, "challenge_unavailable")
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE js_generations SET successes=successes+1 WHERE id=?", id[:16]); err != nil {
-		return nil, err
-	}
-	if err := recordReputation(ctx, tx, gate, -2, now); err != nil {
 		return nil, err
 	}
 	return map[string]any{"token": token}, tx.Commit()
@@ -796,7 +820,7 @@ func (s *server) redeem(ctx context.Context, data payload, now int64) (map[strin
 	if !idPattern.MatchString(token) {
 		return nil, fail(400, "invalid_token")
 	}
-	names := []string{"mode", "origin", "audience", "purpose", "site_key"}
+	names := []string{"mode", "origin", "audience", "purpose", "site_key", "flow"}
 	args := []any{digest(token), now}
 	for _, name := range names {
 		value := data.text(name)
@@ -806,12 +830,12 @@ func (s *server) redeem(ctx context.Context, data payload, now int64) (map[strin
 		args = append(args, value)
 	}
 	args = append(args, data.text("authenticatedApp"))
-	var mode, origin, audience, purpose, siteKey string
-	err := s.db.QueryRowContext(ctx, "DELETE FROM scoped_tokens WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND coalesce((SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens.site_key),'')=? RETURNING mode,origin,audience,purpose,site_key", args...).Scan(&mode, &origin, &audience, &purpose, &siteKey)
+	var mode, origin, audience, purpose, siteKey, flow string
+	err := s.db.QueryRowContext(ctx, "DELETE FROM scoped_tokens_v9 WHERE hash=? AND expires>? AND mode=coalesce(nullif(?,''),mode) AND origin=coalesce(nullif(?,''),origin) AND audience=coalesce(nullif(?,''),audience) AND purpose=coalesce(nullif(?,''),purpose) AND site_key=coalesce(nullif(?,''),site_key) AND flow=? AND (SELECT auth_hash FROM captcha_app_credentials WHERE site_key=scoped_tokens_v9.site_key)=? RETURNING mode,origin,audience,purpose,site_key,flow", args...).Scan(&mode, &origin, &audience, &purpose, &siteKey, &flow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fail(400, "invalid_token")
 	}
-	return map[string]any{"valid": true, "mode": mode, "origin": origin, "audience": audience, "purpose": purpose, "site_key": siteKey}, err
+	return map[string]any{"valid": true, "mode": mode, "origin": origin, "audience": audience, "purpose": purpose, "site_key": siteKey, "flow": flow}, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, data map[string]any) {
@@ -856,7 +880,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 			return nil, err
 		}
 	}
-	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope", "scoped_tokens", "challenge_timing"} {
+	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing"} {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires<=?", now); err != nil {
 			return nil, err
 		}
@@ -936,13 +960,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (r.URL.Path == "/load.js") && r.Method == http.MethodGet {
-		status, js, err := requestPow(r.Context(), "loader", url.Values{})
-		if err != nil || status != 200 {
+		status, js, err := requestPow(r.Context(), "loader", url.Values{"ip": {s.requestAddress(r)}})
+		if err != nil {
 			writeJSON(w, 503, map[string]any{"error": "unavailable"})
 			return
 		}
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
+		if status == 200 {
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
 		_, _ = w.Write(js)
 		return
 	}

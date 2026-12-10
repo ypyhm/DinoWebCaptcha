@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import time
@@ -28,6 +29,7 @@ SECRET = secrets.token_hex(32)
 CONFIG = json.loads((ROOT / "shared/protocol.json").read_text())
 MODES = CONFIG["modes"]
 PROBES = CONFIG["environment_probes"]
+APP_KEYS = {mode: "dino_app_" + secrets.token_hex(32) for mode in [*MODES, "default"]}
 
 
 def client_data():
@@ -44,7 +46,7 @@ def sha256_nonce(gate):
 
 
 def aad(stage, direction, key_id, nonce=""):
-    return f"dino-v8|{stage}|{direction}|{key_id}|{nonce}".encode()
+    return f"dino-v9|{stage}|{direction}|{key_id}|{nonce}".encode()
 
 
 def request(url, data=None, authorization=None, extra=None):
@@ -83,7 +85,7 @@ def layer(key, ident, index, context, iv, data, decrypt):
     return sealed[::2] + sealed[1::2] if variant & 4 else sealed
 
 
-def exchange(base, stage, data, session, expected=200, extra=None, client=None, app_secret=SECRET):
+def exchange(base, stage, data, session, expected=200, extra=None, client=None, app_secret=APP_KEYS["default"]):
     ident, key = session
     iv = secrets.token_bytes(12)
     wire_iv = b64encode(iv).decode()
@@ -95,7 +97,7 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None, 
         sealed = layer(key, ident, 1, context, iv, payload, False)
     else:
         sealed = AESGCM(key).encrypt(iv, payload, context)
-    body = {"v": 8, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
+    body = {"v": 9, "id": ident, "iv": wire_iv, "data": b64encode(sealed).decode()}
     if client:
         body.update(generation=ident, client=client)
     auth = "Bearer " + app_secret if stage == "token" else None
@@ -122,7 +124,12 @@ def verify_contract(base, db):
     status, wasm = request(base + "/hashwx.wasm")
     assert status == 200 and sha256(wasm).hexdigest() == "b1a0dbb3ef444d3c7069e0a5e0a0273ffa4cf8fef62cbbe43761c02f7cd6aff5"
     def widget():
-        status, js = request(base + "/load.js")
+        for _ in range(150):
+            status, js = request(base + "/load.js")
+            if status == 200:
+                break
+            assert (status, js) == (503, {"error": "widget_preparing"})
+            time.sleep(.2)
         assert status == 200 and 1000 < len(js) and b"widget.src.js" in js, (status, type(js))
         manifest = json.loads(re.search(rb'\{"key":"[a-f0-9]{32}","blocks":\[.*?\],"generation":"[a-f0-9]{16}","format":"f[a-f0-9]{24}"\}', js).group(0))
         gen = manifest["generation"]
@@ -193,7 +200,7 @@ def verify_contract(base, db):
         source = bytes(channel for y in range(150) for x in range(300) for channel in pixel(x, y))
         storage.execute("INSERT INTO backgrounds(rgb,created) VALUES(?,?)", (source, int(time.time())))
 
-    def init_for(mode, gen=None, expected=200, extra=None, values=None, swap=False, **site_context):
+    def init_for(fixture_mode, gen=None, expected=200, extra=None, values=None, swap=False, **site_context):
         ident = gen or generation
         with closing(sqlite3.connect(db)) as storage:
             pem, = storage.execute("SELECT private_key FROM js_transport_keys_v8 WHERE generation=?", (ident,)).fetchone()
@@ -204,12 +211,13 @@ def verify_contract(base, db):
         items = {}
         for name, value in (client_data() if values is None else values).items():
             iv = secrets.token_bytes(12)
-            context = f"dino-v8|environment|{ident}|{name}".encode()
+            context = f"dino-v9|environment|{ident}|{name}".encode()
             items[name] = b64encode(iv + layer(key, ident, 0, context, iv, json.dumps(value).encode(), False)).decode()
         if swap:
             first, second = PROBES[:2]
             items[first], items[second] = items[second], items[first]
-        return exchange(base, "init", {"mode": mode, "items": items, **site_context}, (ident, key), expected, extra, b64encode(spki).decode())
+        site = fixture_mode if fixture_mode in MODES else "default"
+        return exchange(base, "init", {"site_key": site, "items": items, **site_context}, (ident, key), expected, extra, b64encode(spki).decode())
 
     def work(gate, valid=True):
         nonce = subprocess.check_output([os.environ.get("DINO_NODE") or "node",
@@ -222,8 +230,7 @@ def verify_contract(base, db):
         with closing(sqlite3.connect(db)) as storage:
             mode, stored = storage.execute("SELECT mode,answer FROM challenges WHERE id=?", (session[0],)).fetchone()
         expected = json.loads(stored)
-        answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
-                  if mode == "icon" else expected)
+        answer = expected
         time.sleep(.20)
         return exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session)
 
@@ -243,17 +250,24 @@ def verify_contract(base, db):
     assert request(base + "/api/init")[0] == 405
     for version in (1, 2, 3, 4, 5, 6, 7, 8):
         assert request(base + "/api/init", {"v": version, "mode": "click", "generation": generation})[0] == 400
-    for removed in ("vt", "vt-opposite"):
-        assert init_for(removed, expected=400)["error"] == "invalid_site_context"
-    assert request(base + "/api/token", {"v": 8})[0] == 401
-    service = "", sha256(("dino-token-v1|" + SECRET).encode()).digest()
+    assert init_for("auto", expected=403)["error"] == "site_not_allowed"
+    with closing(sqlite3.connect(db)) as storage, storage:
+        for site_key, key in APP_KEYS.items():
+            storage.execute("INSERT INTO captcha_sites VALUES(?,?,?,?,?)",
+                            (site_key, base, base, '["verify"]', json.dumps([site_key if site_key != "default" else "slider"])))
+            storage.execute("INSERT INTO captcha_app_credentials VALUES(?,?)",
+                            (site_key, sha256(("Bearer " + key).encode()).hexdigest()))
+    for removed in ("click", "vt", "vt-opposite"):
+        assert init_for("auto", expected=400, **{"mode": removed})["error"] == "invalid_site_context"
+    assert request(base + "/api/token", {"v": 9})[0] == 401
+    service = "", sha256(("dino-token-v1|" + APP_KEYS["default"]).encode()).digest()
     for mode in MODES:
         with closing(sqlite3.connect(db)) as storage, storage:
             storage.execute("DELETE FROM limits")
         init = init_for(mode)
         assert set(init) == {"id", "key", "mark", "work", "salt", "mode"}
         session = init["id"], b64decode(init["key"])
-        assert request(base + "/api/puzzle", {"v": 8, "id": session[0], **client_data()})[0] == 400
+        assert request(base + "/api/puzzle", {"v": 9, "id": session[0], **client_data()})[0] == 400
         if mode == "slider":
             first, second = PROBES[:2]
             probes = client_data()
@@ -283,12 +297,15 @@ def verify_contract(base, db):
             assert top_left(board["piece"]) == (0, 0, 0)
             assert ("bend" in board) == (mode == "slider-v2")
         if mode == "icon":
-            names = json.loads((ROOT / "shared/icon-names.json").read_text("utf-8"))
-            assert len(board["prompt"]) == len(set(board["prompt"])) == 3
-            assert set(board["prompt"]) <= set(names.values())
+            assert board["target_count"] == len(expected) == 3
+            assert "prompt" not in board and top_left(board["hint_strip"]) == (255, 255, 255)
+        if mode == "curve":
+            assert "curve" not in board and len(expected) == 2
+        app_key = APP_KEYS[mode]
+        app = "", sha256(("dino-token-v1|" + app_key).encode()).digest()
         if mode == "text":
-            assert len(board["prompt"]) == len(expected) and len(expected) in (3, 4)
-            assert len(set(board["prompt"])) == len(expected)
+            assert board["target_count"] == len(expected) and len(expected) in (3, 4)
+            assert "prompt" not in board
             assert all(30 <= point["x"] < 270 and 30 <= point["y"] < 120 for point in expected)
             assert all((a["x"]-b["x"])**2 + (a["y"]-b["y"])**2 >= 51**2 for i,a in enumerate(expected) for b in expected[i+1:])
             hint_width = 52 * len(expected) + 16
@@ -305,18 +322,17 @@ def verify_contract(base, db):
             for index in range(len(expected)):
                 left = 1 + 3 * (8 + index * 52)
                 assert any(pixels[y * stride + left:y * stride + left + 156] != b"\xff" * 156 for y in range(3, 49))
-        answer = ([{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in expected]
-                  if mode == "icon" else expected)
+        answer = expected
         if mode == "text":
             answer = [{"x": point["x"]+3, "y": point["y"]-3} for point in expected]
         time.sleep(0.20)
         verified = exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session)
         assert set(verified) == {"token"}
         assert exchange(base, "verify", {"answer": answer, "mark": proof["mark"]}, session, 409)["error"] == "challenge_unavailable"
-        assert exchange(base, "token", {**verified, "audience": "wrong"}, service, 400)["error"] == "invalid_token"
-        claims = exchange(base, "token", {**verified, "mode": mode, "origin": base, "purpose": "verify"}, service)
-        assert claims == {"valid": True, "mode": mode, "site_key":"default", "purpose":"verify", "origin":base, "audience":base}
-        assert exchange(base, "token", verified, service, 400)["error"] == "invalid_token"
+        assert exchange(base, "token", {**verified, "audience": "wrong"}, app, 400, app_secret=app_key)["error"] == "invalid_token"
+        claims = exchange(base, "token", {**verified, "mode": mode, "origin": base, "purpose": "verify"}, app, app_secret=app_key)
+        assert claims == {"valid": True, "mode": mode, "site_key":mode, "purpose":"verify", "origin":base, "audience":base, "flow":""}
+        assert exchange(base, "token", verified, app, 400, app_secret=app_key)["error"] == "invalid_token"
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("DELETE FROM limits")
     icon_init = init_for("icon")
@@ -324,7 +340,7 @@ def verify_contract(base, db):
     _, icon_proof = get_board(icon_init, icon_session)
     with closing(sqlite3.connect(db)) as storage:
         icons = json.loads(storage.execute("SELECT answer FROM challenges WHERE id=?", (icon_session[0],)).fetchone()[0])
-    wrong_order = [{"x": n % 4 * 75 + 38, "y": n // 4 * 75 + 38} for n in reversed(icons)]
+    wrong_order = list(reversed(icons))
     assert exchange(base, "verify", {"answer": wrong_order, "mark": icon_proof["mark"]}, icon_session, 400)["error"] == "incorrect_answer"
 
     init = init_for("click")
@@ -339,8 +355,8 @@ def verify_contract(base, db):
         def try_redeem():
             iv = secrets.token_bytes(12)
             data = AESGCM(service[1]).encrypt(iv, json.dumps({"token": token}).encode(), aad("token", "request", ""))
-            return request(base + "/api/token", {"v": 8, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
-                           "Bearer " + SECRET)[0]
+            return request(base + "/api/token", {"v": 9, "iv": b64encode(iv).decode(), "data": b64encode(data).decode()},
+                           "Bearer " + APP_KEYS["default"])[0]
         assert sorted(job.result() for job in (pool.submit(try_redeem), pool.submit(try_redeem))) == [200, 400]
 
     with closing(sqlite3.connect(db)) as storage, storage:
@@ -388,7 +404,7 @@ def verify_contract(base, db):
     assert exchange(base, "verify", {"answer": True}, next_session, 400)["error"] == "invalid_session_proof"
     assert "token" in correct_verify(next_session, next_gate)
     with closing(sqlite3.connect(db)) as storage:
-        assert storage.execute("SELECT score FROM reputation ORDER BY score").fetchall() == [(3,), (3,)]
+        assert storage.execute("SELECT score FROM reputation ORDER BY score").fetchall() == [(5,), (5,)]
 
     init = init_for("click", active)
     session = init["id"], b64decode(init["key"])
@@ -427,13 +443,19 @@ def verify_contract(base, db):
         storage.executemany("INSERT INTO captcha_app_credentials VALUES(?,?)", ((name, sha256(("Bearer " + secret).encode()).hexdigest())
                             for name, secret in (("checkout", checkout_secret), ("account", account_secret))))
     site = {"site_key": "checkout", "purpose": "pay"}
-    assert init_for("auto", active, 403)["error"] == "site_not_allowed"
+    assert init_for("auto", active, 403, site_key="missing")["error"] == "site_not_allowed"
     assert init_for("auto", active, 403, {"Origin": "https://wrong.example"}, **site)["error"] == "site_not_allowed"
-    assert init_for("slider", active, 403, **site)["error"] == "mode_not_allowed"
-    assert init_for("auto", active, allowed_modes=["icon"], **site)["mode"] == "icon"
+    assert init_for("auto", active, 400, mode="curve", **site)["error"] == "invalid_site_context"
+    assert init_for("auto", active, 400, allowed_modes=["curve"], **site)["error"] == "invalid_site_context"
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("INSERT OR REPLACE INTO request_load VALUES(?,500)", (int(time.time()),))
-    gate = init_for("auto", active, **site)
+    flow = secrets.token_hex(16)
+    expiry = int(time.time()) + 120
+    proof = hmac_digest(sha256(("Bearer " + checkout_secret).encode()).digest(),
+                        f"dino-v9-flow|checkout|pay|{base}|{flow}|{expiry}".encode(), "sha256").hex()
+    binding = {"flow": flow, "flow_exp": expiry, "flow_proof": proof}
+    assert init_for("auto", active, 403, **site, **(binding | {"flow_proof": "0" * 64}))["error"] == "invalid_business_binding"
+    gate = init_for("auto", active, **site, **binding)
     assert gate["work"] >= 40000 and gate["mode"] == "icon"
     session = gate["id"], b64decode(gate["key"])
     get_board(gate, session)
@@ -441,15 +463,31 @@ def verify_contract(base, db):
     account = "", sha256(("dino-token-v1|" + account_secret).encode()).digest()
     assert exchange(base, "token", token, account, 400, app_secret=account_secret)["error"] == "invalid_token"
     assert exchange(base, "token", token, service, 400)["error"] == "invalid_token"
+    assert exchange(base, "token", token, service, 401, app_secret=SECRET)["error"] == "unauthorized"
     replacement_secret = "dino_app_" + secrets.token_hex(32)
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("UPDATE captcha_app_credentials SET auth_hash=? WHERE site_key='checkout'", (sha256(("Bearer " + replacement_secret).encode()).hexdigest(),))
     old_checkout = "", sha256(("dino-token-v1|" + checkout_secret).encode()).digest()
     assert exchange(base, "token", token, old_checkout, 401, app_secret=checkout_secret)["error"] == "unauthorized"
     checkout = "", sha256(("dino-token-v1|" + replacement_secret).encode()).digest()
-    claims = exchange(base, "token", token, checkout, app_secret=replacement_secret)
-    assert claims == {"valid": True, "mode":"icon", "site_key":"checkout", "purpose":"pay", "origin":base, "audience":"orders"}
     assert exchange(base, "token", token, checkout, 400, app_secret=replacement_secret)["error"] == "invalid_token"
+    assert exchange(base, "token", token | {"flow": "0" * 32}, checkout, 400, app_secret=replacement_secret)["error"] == "invalid_token"
+    claims = exchange(base, "token", token | {"flow": flow}, checkout, app_secret=replacement_secret)
+    assert claims == {"valid": True, "mode":"icon", "site_key":"checkout", "purpose":"pay", "origin":base, "audience":"orders", "flow":flow}
+    assert exchange(base, "token", token, checkout, 400, app_secret=replacement_secret)["error"] == "invalid_token"
+
+    # Each runtime uses the same bytes for Unicode, punctuation and numeric fingerprint values.
+    values = client_data() | {"fp_platform": "汉字<>&", "fp_memory": 0.5, "fp_resolution": [1024, 768, -0.0]}
+    wire = ("[s" + b64encode("汉字<>&".encode()).decode() + ",s" + b64encode(b"fixture 1").decode() +
+            ",n,d" + struct.pack(">d", 4).hex() + ",d" + struct.pack(">d", 0.5).hex() +
+            ",[" + ",".join("d" + struct.pack(">d", x).hex() for x in (1024, 768, 0)) +
+            "],s" + b64encode(b"zh-CN").decode() + "]")
+    ip = "2001:0db8:0000:0000:0000:0000:0000:002a"
+    gate = init_for("auto", active, extra={"X-Real-IP": "2001:db8::2a"}, values=values)
+    with closing(sqlite3.connect(db)) as storage:
+        source, device = storage.execute("SELECT source,device FROM hashwx_gates WHERE id=?", (gate["id"],)).fetchone()
+    assert source == sha256((SECRET + "|reputation|source|" + ip).encode()).hexdigest()
+    assert device == sha256((SECRET + "|reputation|device|" + sha256(wire.encode()).hexdigest()).encode()).hexdigest()
 
 
 def main():
@@ -473,7 +511,7 @@ def main():
             "php": [args.php, "-S", f"127.0.0.1:{port}", "-t", "php/public", "php/router.php"],
             "node": ["node", "node/server.mjs"],
             "python": [os.sys.executable, "python/server.py"],
-            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-1.0.0.jar"],
+            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.0.0.jar"],
             "go": [args.go_server],
         }
         with tempfile.TemporaryFile() as log:
