@@ -62,6 +62,8 @@
         behavior_retry: '请更换一道验证题',
     };
     const instructions = { slider: '拖动滑条对齐缺口', 'slider-v2': '沿弧线拖动滑块对齐缺口', curve: '分别调整两条滑杆，使虚线与深色实线重合', text: '按顺序点击', icon: '按顺序点击图标' };
+    const retryableErrors = new Set(['incorrect_answer', 'invalid_session_proof', 'invalid_proof',
+        'challenge_unavailable', 'behavior_retry']);
     const widgetCss = `
         [data-dino-oss]{--accent:#17674f;--ink:#4c6257;--edge:#c6d9ce;--surface:#fff;--bar:#f4f9f6;
             --tint:#f1f6f3;--track:#fff;--track-edge:#c8def2;--thumb:#fff;
@@ -142,6 +144,10 @@
         [data-dino-oss][data-dino-state="open"] [data-dino-part="brand"]{bottom:3px}
         [data-dino-oss] [data-dino-part="brand"]:hover{text-decoration:underline}
         @media(max-width:380px){[data-dino-oss][data-dino-state="open"] [data-dino-part="content"]{padding-inline:10px}}
+        @media(prefers-reduced-motion:no-preference){
+            [data-dino-oss][data-dino-state="open"] [data-dino-part="content"]{animation:dino-panel-in .24s ease-out both}
+        }
+        @keyframes dino-panel-in{from{opacity:0;transform:translateY(-6px) scale(.985)}}
         @media(prefers-reduced-motion:reduce){[data-dino-oss] [data-dino-part="loading"]::before{animation:none}}
     `;
 
@@ -240,12 +246,13 @@
                 method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request), signal,
             });
             const envelope = await response.json();
+            let code = envelope.error;
             if (session && envelope.iv && envelope.data) {
                 const result = await this.__MN_openResponse__(stage, session, request.iv, envelope);
                 if (response.ok) return result;
-                throw new Error(messages[result.error] || '验证暂不可用，请重试');
+                code = result.error;
             }
-            throw new Error(messages[envelope.error] || '验证暂不可用，请重试');
+            throw Object.assign(new Error(messages[code] || '验证暂不可用，请重试'), {code});
         },
 
         __MN_button__(text, click) {
@@ -538,13 +545,19 @@
                 node.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + path + '</svg>';
                 return node;
             }
-            let controller;
+            let controller, retryTimer;
+            function cancelAttempt() {
+                if (retryTimer !== undefined) clearTimeout(retryTimer);
+                retryTimer = undefined;
+                controller?.abort();
+            }
+            const open = () => start(false);
             function showBar(passed = false) {
                 panel.setAttribute('data-dino-state', passed ? 'success' : 'closed');
                 panel.setAttribute('data-dino-mode', mode);
                 content.setAttribute('data-dino-frame', '');
                 if (mode === 'auto') panel.setAttribute('data-dino-choice', '');
-                const button = methods.__MN_button__('', start);
+                const button = methods.__MN_button__('', open);
                 const label = document.createElement('span');
                 label.textContent = passed ? '验证成功' : '点击完成安全验证';
                 if (passed || mode !== 'auto') button.append(icon(passed ? shield + '<path d="m8 12 3 3 5-6"/>' : shield));
@@ -554,7 +567,7 @@
                 content.replaceChildren(button);
             }
             function close() {
-                controller?.abort();
+                cancelAttempt();
                 showBar();
                 onClose();
             }
@@ -562,7 +575,7 @@
                 const row = document.createElement('div');
                 row.setAttribute('data-dino-part', 'actions');
                 const configs = [
-                    ['更换验证题目', start, '<path d="M20 11.5a8 8 0 1 0-2.3 6.1M20 5v6h-6"/>'],
+                    ['更换验证题目', open, '<path d="M20 11.5a8 8 0 1 0-2.3 6.1M20 5v6h-6"/>'],
                     ['关闭验证', close, '<path d="m6 6 12 12M18 6 6 18"/>'],
                 ];
                 for (const [label, handler, path] of configs) {
@@ -575,8 +588,8 @@
                 if (submit) row.append(submit);
                 return row;
             }
-            async function start() {
-                controller?.abort();
+            async function start(automatic) {
+                cancelAttempt();
                 controller = new AbortController();
                 const {signal} = controller;
                 panel.setAttribute('data-dino-state', 'open');
@@ -585,12 +598,16 @@
                 status.setAttribute('data-dino-part', 'loading');
                 status.removeAttribute('data-dino-result');
                 status.textContent = '正在加载题面…';
-                function error(message, showResult = false) {
+                function error(err, showResult = false) {
                     if (signal.aborted) return;
+                    const willRetry = !automatic && retryableErrors.has(err.code);
                     status.setAttribute('data-dino-part', 'status');
                     if (showResult) status.setAttribute('data-dino-result', 'fail');
-                    status.textContent = message;
+                    status.textContent = willRetry ? err.message + '，即将自动换题' : err.message;
                     content.replaceChildren(status, actions());
+                    if (willRetry) retryTimer = setTimeout(() => {
+                        if (!signal.aborted) start(true);
+                    }, 1500);
                 }
                 try {
                     if (!window.isSecureContext || !crypto.subtle) throw new Error('请通过 HTTPS 加载验证');
@@ -615,7 +632,7 @@
                             if (signal.aborted) return;
                             showBar(true);
                             onSuccess(token);
-                        } catch (err) { error(err.message, true); }
+                        } catch (err) { error(err, true); }
                     }
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();
@@ -644,11 +661,11 @@
                             }
                         });
                     }
-                } catch (err) { error(err.message); }
+                } catch (err) { error(err); }
             }
             showBar();
             target.replaceChildren(panel);
-            return {reset: start, destroy() { controller?.abort(); panel.remove(); }};
+            return {reset: open, destroy() { cancelAttempt(); panel.remove(); }};
         },
     }};
     runtime.boot = function (target, options) {

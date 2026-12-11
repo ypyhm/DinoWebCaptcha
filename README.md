@@ -36,7 +36,7 @@ python python/server.py
 
 # Java 21+ 和 Maven 3.9+
 mvn -f java/pom.xml package
-java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.4.0.jar
+java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.5.0.jar
 
 # Go 1.26+
 mkdir -p var
@@ -57,6 +57,8 @@ DINO_DB=/var/lib/dino/captcha.sqlite node demo/register.cjs https://example.com 
 ```
 
 演示位于 `/demo.html`，每种题型都有独立站点密钥。关闭演示时入口隐藏，演示应用也停止签发。管理后台可导出行为模型为 `.modal` 文件，内容为版本化 JSON 和分组聚合基线。
+
+滑块和弧形滑块均显示两个缺口。遇到答案错误或题目过期时，组件会等待 1.5 秒再自动换题一次。系统启用减少动态效果时，验证面板直接打开。
 
 ```html
 <form method="post" action="/signup">

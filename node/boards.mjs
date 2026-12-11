@@ -65,39 +65,56 @@ export function makeBoard(mode, rgb, scatter = 0) {
         return original(sx, sy);
     }
     if (mode === 'slider' || mode === 'slider-v2') {
-        const x = randomInt(232, 1001) / 4;
+        const minX = 58;
+        const maxX = 250;
+        const x = randomInt(minX * 4, maxX * 4 + 1) / 4;
         const bend = mode === 'slider-v2' ? randomInt(32, 58) : 0;
         const y = bend ? randomInt(79, 102) : randomInt(30, 98);
         const size = randomInt(29, 39);
         const tilt = randomInt(-18, 19) * Math.PI / 180;
-        const t = x / (W - size);
-        const top = y - bend * 4 * t * (1 - t);
-        const angle = Math.atan(-bend * 4 * (1 - 2 * t) / (W - size)) + tilt;
-        const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-        const mask = sliderMasks[randomInt(sliderMasks.length)];
-        const warp = randomInt(50, 150) / 100;
-        const scale = randomInt(85, 101) / 100;
-        const inside = (u, v) => {
-            const center = size / 2;
-            const sx = ((u - center) / scale + center + warp * Math.sin(v / 4)) * 48 / size;
-            const sy = ((v - center) / scale + center + warp * Math.cos(u / 5)) * 48 / size;
-            return mask[Math.floor(sy)]?.[Math.floor(sx)] === '1';
-        };
+        const center = size / 2;
+        const mainMask = randomInt(sliderMasks.length);
+        const otherMask = bend ? (mainMask + randomInt(1, sliderMasks.length)) % sliderMasks.length : mainMask;
+        const decoyCandidates = Array.from({length: maxX - minX + 1}, (_, index) => minX + index)
+            .filter(candidate => Math.abs(candidate - x) >= Math.max(size + 20, 62));
+        const decoyX = decoyCandidates[randomInt(decoyCandidates.length)];
+        const mainWarp = randomInt(50, 150) / 100;
+        const mainScale = randomInt(85, 101) / 100;
+        function gap(left, maskIndex, scale, warp) {
+            const t = left / (W - size);
+            const top = y - bend * 4 * t * (1 - t);
+            const angle = Math.atan(-bend * 4 * (1 - 2 * t) / (W - size)) + tilt;
+            const mask = sliderMasks[maskIndex];
+            function inside(u, v) {
+                const sx = ((u - center) / scale + center + warp * Math.sin(v / 4)) * 48 / size;
+                const sy = ((v - center) / scale + center + warp * Math.cos(u / 5)) * 48 / size;
+                return mask[Math.floor(sy)]?.[Math.floor(sx)] === '1';
+            }
+            return {cx: left + center, cy: top + center, cos: Math.cos(angle), sin: Math.sin(angle), inside};
+        }
+        const correct = gap(x, mainMask, mainScale, mainWarp);
+        const distractor = gap(decoyX, otherMask, bend ? randomInt(85, 101) / 100 : mainScale,
+            bend ? randomInt(50, 150) / 100 : mainWarp);
+        const gaps = [correct, distractor];
         const image = png(W, H, (px, py) => {
-            const dx = px + 0.5 - x - size / 2;
-            const dy = py + 0.5 - top - size / 2;
             const color = texture(px, py);
-            const sx = cos * dx + sin * dy + size / 2;
-            const sy = -sin * dx + cos * dy + size / 2;
-            if (!inside(sx, sy)) return color;
-            const rim = !inside(sx + 1, sy) || !inside(sx, sy - 1);
-            return mix(color, rim ? [232, 240, 244] : ink, rim ? 0.38 : 0.37 + 0.12 * Math.sin((sx + sy) / 8));
+            for (const {cx, cy, cos, sin, inside} of gaps) {
+                const dx = px + 0.5 - cx;
+                const dy = py + 0.5 - cy;
+                if (Math.abs(dx) > size || Math.abs(dy) > size) continue;
+                const sx = cos * dx + sin * dy + center;
+                const sy = -sin * dx + cos * dy + center;
+                if (!inside(sx, sy)) continue;
+                const rim = !inside(sx + 1, sy) || !inside(sx, sy - 1);
+                return mix(color, rim ? [232, 240, 244] : ink, rim ? 0.38 : 0.37 + 0.12 * Math.sin((sx + sy) / 8));
+            }
+            return color;
         });
+        const {cx, cy, cos, sin, inside} = correct;
         const piece = png(size, size, (px, py) => {
             if (!inside(px + 0.5, py + 0.5)) return [0, 0, 0, 0];
-            const dx = px + 0.5 - size / 2, dy = py + 0.5 - size / 2;
-            return [...original(Math.floor(x + size / 2 + cos * dx - sin * dy),
-                Math.floor(top + size / 2 + sin * dx + cos * dy)), 255];
+            const dx = px + 0.5 - center, dy = py + 0.5 - center;
+            return [...original(Math.floor(cx + cos * dx - sin * dy), Math.floor(cy + sin * dx + cos * dy)), 255];
         }, true);
         return [{image, piece, y, size, tilt, ...(bend ? {bend} : {})}, x];
     }
