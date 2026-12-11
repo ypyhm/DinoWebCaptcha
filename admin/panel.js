@@ -14,7 +14,7 @@ const fields = {
     success_limit: '每代成功验证上限', grace_minutes: '旧代最短过渡（分钟）',
     ip_limit: '通用 IP 限流（每分钟）', outside_limit: '中国大陆外限流（每分钟）',
     fingerprint_limit: '指纹出题限流（每分钟）', retired_weight: '旧代附加限流权重',
-    scatter: '背景打散强度（0–6）', ipnet_per_minute: 'IPNet 请求上限（每分钟）',
+    scatter: '题图调色强度（0–6）', ipnet_per_minute: 'IPNet 请求上限（每分钟）',
 };
 for (const [key, name] of Object.entries(fields)) {
     const label = document.createElement('label');

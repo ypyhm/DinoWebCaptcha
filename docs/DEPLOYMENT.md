@@ -198,7 +198,7 @@ Node.js 使用 `node node/server.mjs` 启动。Python 安装 `python/requirement
 gunicorn --chdir python --bind 127.0.0.1:8082 --workers 2 server:application
 ```
 
-Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.6.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
+Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.7.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
 
 保持后端仅监听回环接口。为后端设置 `DINO_TRUSTED_PROXY=127.0.0.1`，并让代理覆盖同名请求头。示例使用 Node.js 的 8081 端口，Python 改为 8082。
 
@@ -236,7 +236,7 @@ location ^~ /widget-chunks/ {
 - 轨迹基线按站点和题型分别学习，至少需要 32 次符合学习条件的鼠标验证。新实例和升级实例都从新通过的验证开始学习。每组基线在最后一次入样后保留 48 小时，按设备和来源限量取样。服务端只保存每组的聚合统计，后台可查看预热进度并导出 `.modal`。
 - 「行为模型」支持导入版本 1 或 2 的 `.modal` 文件。应用须预先登记，导入只覆盖文件中声明的分组。冻结期间暂停学习并保留当前基线及有效期，恢复后继续更新。控制台概述使用 UTC 自然日。
 - 服务端在初始化时拒绝报告 WebDriver 或缺少 2D Canvas 的浏览器。存储和 Worker 同时不可用只增加限流权重。WebAssembly 兼容仍由独立开关控制。
-- 上传背景支持 PNG 和 JPEG。后台把图片裁成统一比例，滑块、曲线、文字点选和图标点选随机选用。已上传背景支持带登录校验的预览。背景打散强度可设为 0–6 像素，0 为关闭。滑块块本身使用原始纹理。
+- 上传背景支持 PNG 和 JPEG。后台把图片裁成统一比例，滑块、曲线、文字点选和图标点选随机选用。已上传背景支持带登录校验的预览。题图调色强度可设为 0–6 级，0 为关闭。背景和拼图块使用相同的色彩参数，图像位置和透明度保持原样。
 - 图像生成可在任务中输入智谱 API Key，也可通过服务端环境变量提供。页面输入的 Key 只用于当次请求。
 - 中国大陆外使用单独的每分钟阈值。可信反代可由 GeoIP 填写 ISO 两字母地区码 `X-Dino-Country`，并且必须覆盖客户端来头。仅 `CN` 计为中国大陆，香港、澳门和台湾使用大陆外规则。地区未知时按通用阈值处理。
 - IPNet 默认关闭。开启后需保持管理服务运行，验题请求只写入本地队列。免费档仅限非商用，每个出口 IP 每分钟 100 次。本服务使用共享 SQLite 限额，后台每分钟最多 20 次，同一 IP 缓存去重。HTTP 429 尊重 `Retry-After`，最少冷却 5 分钟，HTTP 403 冷却至少一小时。多个实例共用同一出口时应共用同一后台和数据库，或分别分配出口额度。 [IPNet 文档](https://ipnet.coffee/api) · [使用条款](https://ipnet.coffee/api/terms)

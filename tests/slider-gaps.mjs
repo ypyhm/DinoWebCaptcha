@@ -34,4 +34,10 @@ for (const mode of ['slider', 'slider-v2']) {
             ['image', 'piece', 'size', 'tilt', 'y'] : ['bend', 'image', 'piece', 'size', 'tilt', 'y']));
     }
 }
+const [tinted] = makeBoard('slider', background, 6);
+const board = PNG.sync.read(Buffer.from(tinted.image, 'base64'));
+const tile = PNG.sync.read(Buffer.from(tinted.piece, 'base64'));
+const index = tile.data.findIndex((byte, i) => i % 4 === 3 && byte === 255);
+assert.ok(index > 0);
+assert.deepEqual(tile.data.subarray(index - 3,index + 1), board.data.subarray(0,4));
 console.log('Both slider modes render two gaps and accept only the matching gap.');

@@ -297,7 +297,7 @@ def verify_contract(base, db):
             if mode != "icon":
                 assert image[16:24] == bytes.fromhex("0000012c00000096")
                 visible = top_left(board["image"])
-                assert visible[2] == (45 * 3 + 247) // 4 and 90 <= visible[0] <= 95
+                assert abs(visible[2] - (45 * 3 + 247) // 4) <= 5 and 85 <= visible[0] <= 100
         assert exchange(base, "puzzle", proof, session, 409)["error"] == "challenge_unavailable"
         with closing(sqlite3.connect(db)) as storage:
             expected = json.loads(storage.execute("SELECT answer FROM challenges WHERE id=?", (session[0],)).fetchone()[0])
@@ -584,7 +584,7 @@ def main():
             "php": [args.php, "-S", f"127.0.0.1:{port}", "-t", "php/public", "php/router.php"],
             "node": ["node", "node/server.mjs"],
             "python": [os.sys.executable, "python/server.py"],
-            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.6.0.jar"],
+            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.7.0.jar"],
             "go": [args.go_server],
         }
         with tempfile.TemporaryFile() as log:

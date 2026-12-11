@@ -45,7 +45,7 @@ function curveAt(points, u) {
 
 const mix = (color, target, alpha) => color.map((value, i) => Math.round(value + (target[i] - value) * alpha));
 
-export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
+export function makeBoard(mode, rgb, colorStrength = 0, pixelRatio = 1) {
     if (!['slider','slider-v2','curve','text','icon'].includes(mode)) throw new Error('Unsupported mode');
     const a = randomInt(100);
     const b = randomInt(100);
@@ -57,13 +57,14 @@ export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
         const shade = Math.round(17 * Math.sin((x + a) / 23) + 16 * Math.cos((y + b) / 16));
         return [143 + shade, 185 + shade, 205 + Math.round(shade / 2)];
     }
-    function texture(x, y) {
-        if (!scatter) return original(x, y);
-        const spread = scatter * 2 + 1;
-        const sx = Math.max(0, Math.min(W - 1, x + (x * 37 + y * 61 + a) % spread - scatter));
-        const sy = Math.max(0, Math.min(H - 1, y + (x * 61 + y * 13 + b) % spread - scatter));
-        return original(sx, sy);
-    }
+    const strength = Math.min(6, Math.max(0, colorStrength));
+    const warm = randomInt(-strength, strength + 1);
+    let light = randomInt(-strength, strength + 1);
+    const contrast = randomInt(-strength, strength + 1) / 200;
+    if (strength && !warm && !light && !contrast) light = 1;
+    const palette = [warm, 0, -warm].map(offset => Array.from({length:256}, (_, value) =>
+        Math.max(0, Math.min(255, Math.round(value + (value - 128) * contrast + light + offset)))));
+    const texture = strength ? (x, y) => original(x, y).map((value, i) => palette[i][value]) : original;
     if (mode === 'slider' || mode === 'slider-v2') {
         const minX = 58;
         const maxX = 250;
@@ -78,8 +79,8 @@ export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
         const decoyCandidates = Array.from({length: maxX - minX + 1}, (_, index) => minX + index)
             .filter(candidate => Math.abs(candidate - x) >= Math.max(size + 20, 62));
         const decoyX = decoyCandidates[randomInt(decoyCandidates.length)];
-        const mainWarp = randomInt(50, 150) / 100;
-        const mainScale = randomInt(85, 101) / 100;
+        const mainWarp = randomInt(20, 46) / 100;
+        const mainScale = randomInt(93, 101) / 100;
         function gap(left, maskIndex, scale, warp) {
             const t = left / (W - size);
             const top = y - bend * 4 * t * (1 - t);
@@ -93,8 +94,8 @@ export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
             return {cx: left + center, cy: top + center, cos: Math.cos(angle), sin: Math.sin(angle), inside};
         }
         const correct = gap(x, mainMask, mainScale, mainWarp);
-        const distractor = gap(decoyX, otherMask, bend ? randomInt(85, 101) / 100 : mainScale,
-            bend ? randomInt(50, 150) / 100 : mainWarp);
+        const distractor = gap(decoyX, otherMask, bend ? randomInt(93, 101) / 100 : mainScale,
+            bend ? randomInt(20, 46) / 100 : mainWarp);
         const gaps = [correct, distractor];
         const image = png(W, H, (px, py) => {
             const color = texture(px, py);
@@ -114,7 +115,7 @@ export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
         const piece = png(size, size, (px, py) => {
             if (!inside(px + 0.5, py + 0.5)) return [0, 0, 0, 0];
             const dx = px + 0.5 - center, dy = py + 0.5 - center;
-            return [...original(Math.floor(cx + cos * dx - sin * dy), Math.floor(cy + sin * dx + cos * dy)), 255];
+            return [...texture(Math.floor(cx + cos * dx - sin * dy), Math.floor(cy + sin * dx + cos * dy)), 255];
         }, true);
         return [{image, piece, y, size, tilt, ...(bend ? {bend} : {})}, x];
     }

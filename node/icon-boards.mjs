@@ -32,7 +32,7 @@ function render(width, height, scale, glyphs, tint, background, png) {
     const area = width * height;
     const coverage = new Float32Array(area);
     const colors = new Uint8Array(area);
-    for (const {glyph, x, y, size, angle, color} of glyphs) {
+    for (const {glyph, x, y, size, angle, color, warp = 0, phase = 0} of glyphs) {
         const cx = x * scale, cy = y * scale;
         const left = glyph % columns * tile, top = Math.floor(glyph / columns) * tile;
         const a = angle * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
@@ -41,8 +41,8 @@ function render(width, height, scale, glyphs, tint, background, png) {
         for (let py = Math.max(0,cy-extent); py < Math.min(height,cy+extent); py++) {
             for (let px = Math.max(0,cx-extent); px < Math.min(width,cx+extent); px++) {
                 const dx = px + .5 - cx, dy = py + .5 - cy;
-                const u = (cos * dx + sin * dy) * tile / (size * scale) + (tile - 1) / 2;
-                const v = (-sin * dx + cos * dy) * tile / (size * scale) + (tile - 1) / 2;
+                const u = ((cos * dx + sin * dy) / scale + warp * Math.sin(dy / (5 * scale) + phase)) * tile / size + (tile - 1) / 2;
+                const v = ((-sin * dx + cos * dy) / scale + warp * Math.cos(dx / (6 * scale) + phase)) * tile / size + (tile - 1) / 2;
                 if (u < 0 || v < 0 || u >= tile - 1 || v >= tile - 1) continue;
                 const ix = Math.floor(u), iy = Math.floor(v), fx = u - ix, fy = v - iy;
                 const upper = alpha(ix, iy) * (1 - fx) + alpha(ix + 1, iy) * fx;
@@ -68,7 +68,8 @@ export function iconBoard(png, texture, scale) {
     const count = randomInt(7, 11);
     const kinds = shuffle([...sampleRow(0, 4), ...sampleRow(columns, count - 6), ...sampleRow(columns * 2, 2, 6)]);
     const glyphs = positions(count).map((point, i) => ({...point, glyph:kinds[i],
-        size:randomInt(28,41), angle:randomInt(-8,9), color:randomInt(palette.length)}));
+        size:randomInt(28,41), angle:randomInt(-8,9), color:randomInt(palette.length),
+        warp:randomInt(45,91)/100, phase:randomInt(629)/100}));
     const chosen = shuffle(glyphs.slice()).slice(0, randomInt(3,6));
     const image = render(300 * scale,150 * scale,scale,glyphs,palette,
         (x,y) => texture(Math.floor(x / scale),Math.floor(y / scale)).map(value => Math.round(value * .56 + 255 * .44)),png);
