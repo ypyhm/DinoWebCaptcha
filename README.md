@@ -36,7 +36,7 @@ python python/server.py
 
 # Java 21+ 和 Maven 3.9+
 mvn -f java/pom.xml package
-java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.0.0.jar
+java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.1.0.jar
 
 # Go 1.26+
 mkdir -p var

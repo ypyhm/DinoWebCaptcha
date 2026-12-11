@@ -277,7 +277,30 @@ def issue_gate(db, data, key, generation, challenge_id, address, now, limit, pre
     return {"mark": mark, "salt": salt, "work": 10000 << (difficulty - 10)}
 
 
-def verify(db, data, now, challenge_id):
+BEHAVIOR_RISK = (ROOT / "shared/behavior-risk.sql").read_text("utf-8")
+BEHAVIOR_BURST = (ROOT / "shared/behavior-burst.sql").read_text("utf-8")
+BEHAVIOR_RECORD = (ROOT / "shared/behavior-record.sql").read_text("utf-8")
+
+
+BEHAVIOR_CLAIM = (ROOT / "shared/behavior-claim.sql").read_text("utf-8")
+BEHAVIOR_LEARN = (ROOT / "shared/behavior-learn.sql").read_text("utf-8")
+
+
+def weigh_behavior(db, signals, challenge_id, mode, now, address, gate):
+    source = digest(SECRET + "|reputation|source|" + address)
+    result = db.execute(BEHAVIOR_RISK, (challenge_id, json.dumps(signals), source, now, mode)).fetchone()
+    if result["fast"]:
+        db.execute(BEHAVIOR_BURST, (gate["device"], (now // 20 + 1) * 20))
+    if result["assessed"]:
+        db.execute(BEHAVIOR_RECORD, (now // 86400, int(result["score"] > 0), result["retry"]))
+    if result["penalty"]:
+        record_reputation(db, gate, result["penalty"], now)
+    if result["train"] and db.execute(BEHAVIOR_CLAIM, (challenge_id, mode, signals["input"], now)).rowcount:
+        db.execute(BEHAVIOR_LEARN, (challenge_id, mode, signals["input"], signals["elapsed"], signals["first_ms"], now))
+    return bool(result["retry"])
+
+
+def verify(db, data, now, challenge_id, risk):
     gate = require_gate(db, data, challenge_id, now)
     row = db.execute("DELETE FROM challenges WHERE id=? AND expires>? AND answer IS NOT NULL RETURNING mode,answer",
                      (challenge_id, now)).fetchone()
@@ -289,10 +312,14 @@ def verify(db, data, now, challenge_id):
     token = token_hex(32)
     db.execute("BEGIN IMMEDIATE")
     with db:
-        if not db.execute("INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",
-                          (digest(token), row["mode"], now+120, challenge_id, now)).rowcount:
-            raise ApiError(409, "challenge_unavailable")
-        db.execute("UPDATE js_generations SET successes=successes+1 WHERE id=?", (challenge_id[:16],))
+        retry = weigh_behavior(db, data.get("behavior"), challenge_id, row["mode"], now, risk[0], gate)
+        if not retry:
+            if not db.execute("INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",
+                              (digest(token), row["mode"], now+120, challenge_id, now)).rowcount:
+                raise ApiError(409, "challenge_unavailable")
+            db.execute("UPDATE js_generations SET successes=successes+1 WHERE id=?", (challenge_id[:16],))
+    if retry:
+        raise ApiError(403, "behavior_retry")
     return {"token": token}
 
 
@@ -429,7 +456,7 @@ def process(environ):
             consume_limit(db, "ip|" + risk[0], now, risk[1])
             stage_limit = (risk[1] + 1) // 2 if path == "/api/init" else 24
             consume_limit(db, path[5:] + "|" + risk[0], now, min(risk[1], stage_limit))
-        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing"):
+        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims"):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
         challenge_id, clear, wrap, transport_key = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:
@@ -447,6 +474,8 @@ def process(environ):
                 result = initialize(db, clear, now, risk, transport_key)
             elif path == "/api/puzzle":
                 result = puzzle(db, clear, now, challenge_id, risk)
+            elif path == "/api/verify":
+                result = verify(db, clear, now, challenge_id, risk)
             else:
                 result = ENDPOINTS[path](db, clear, now, challenge_id)
         except ApiError as error:

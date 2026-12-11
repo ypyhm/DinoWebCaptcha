@@ -278,6 +278,28 @@ final class Api
         return [(int)$match[1], $wire];
     }
 
+    public function weighBehavior(mixed $signals, string $id, string $mode, array $gate): bool
+    {
+        static $risk = null, $record = null, $burst = null, $claim = null, $learn = null;
+        $risk ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-risk.sql');
+        $record ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-record.sql');
+        $burst ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-burst.sql');
+        $result = $this->row($risk, $id, json_encode($signals) ?: '{}', $this->sourceSubject(), $this->now, $mode);
+        if ((int)$result['fast']) $this->statement($burst, $gate['device'], (intdiv($this->now, 20) + 1) * 20);
+        if ((int)$result['assessed']) {
+            $this->statement($record, intdiv($this->now, 86400), (int)($result['score'] > 0), (int)$result['retry']);
+        }
+        if ((int)$result['penalty']) $this->recordReputation($gate, (int)$result['penalty']);
+        if ((int)$result['train']) {
+            $claim ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-claim.sql');
+            if ($this->statement($claim, $id, $mode, $signals->input, $this->now)->rowCount()) {
+                $learn ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-learn.sql');
+                $this->statement($learn, $id, $mode, $signals->input, $signals->elapsed, $signals->first_ms, $this->now);
+            }
+        }
+        return (int)$result['retry'] === 1;
+    }
+
     public function recordReputation(array $gate, int $amount): void
     {
         $this->statement('INSERT INTO reputation(subject,score,expires) VALUES(?1,max(0,?3),?4+1200),(?2,max(0,?3),?4+1200) ON CONFLICT(subject) DO UPDATE SET score=max(0,min(16,CASE WHEN reputation.expires>?4 THEN reputation.score+?3 ELSE ?3 END)),expires=CASE WHEN ?3>0 THEN excluded.expires ELSE reputation.expires END',
@@ -345,7 +367,7 @@ final class Api
                 $stageLimit = $stage === 'init' ? intdiv($api->ipLimit + 1, 2) : 24;
                 $api->limit($stage . '|' . $api->ip, min($api->ipLimit, $stageLimit));
             }
-            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing'] as $table) {
+            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims'] as $table) {
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
             [$id, $clear, $transportKey] = $api->open($stage, $input);

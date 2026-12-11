@@ -27,6 +27,32 @@ CREATE TABLE IF NOT EXISTS reputation (
   subject TEXT PRIMARY KEY, score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 16), expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS reputation_expiry ON reputation(expires);
+CREATE TABLE IF NOT EXISTS behavior_policy (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  mode INTEGER NOT NULL DEFAULT 2 CHECK(mode IN (0,1,2))
+) STRICT;
+INSERT OR IGNORE INTO behavior_policy(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS behavior_daily (
+  day INTEGER PRIMARY KEY, assessed INTEGER NOT NULL, elevated INTEGER NOT NULL, retried INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS behavior_bursts (
+  device TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS behavior_burst_expiry ON behavior_bursts(expires);
+CREATE TABLE IF NOT EXISTS behavior_models (
+  site_key TEXT NOT NULL, challenge_mode TEXT NOT NULL, input TEXT NOT NULL,
+  samples INTEGER NOT NULL CHECK(samples BETWEEN 1 AND 1000000),
+  elapsed_center REAL NOT NULL, elapsed_deviation REAL NOT NULL,
+  first_center REAL NOT NULL, first_deviation REAL NOT NULL,
+  updated INTEGER NOT NULL, PRIMARY KEY(site_key,challenge_mode,input)
+) STRICT;
+CREATE TABLE IF NOT EXISTS behavior_training_claims (
+  site_key TEXT NOT NULL, challenge_mode TEXT NOT NULL, input TEXT NOT NULL,
+  device TEXT NOT NULL, source TEXT NOT NULL, expires INTEGER NOT NULL,
+  PRIMARY KEY(site_key,challenge_mode,input,device)
+) STRICT;
+CREATE INDEX IF NOT EXISTS behavior_training_expiry ON behavior_training_claims(expires);
+CREATE INDEX IF NOT EXISTS behavior_training_source ON behavior_training_claims(site_key,challenge_mode,input,source,expires);
 CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS limits (bucket TEXT PRIMARY KEY, expires INTEGER NOT NULL, hits INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS challenge_expiry ON challenges(expires);

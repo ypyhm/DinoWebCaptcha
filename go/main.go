@@ -45,9 +45,11 @@ type protocol struct {
 }
 
 type server struct {
-	root, database, secret string
-	config                 protocol
-	db                     *sql.DB
+	root, database, secret                      string
+	behaviorRisk, behaviorRecord, behaviorBurst string
+	behaviorClaim, behaviorLearn                string
+	config                                      protocol
+	db                                          *sql.DB
 }
 
 type apiError struct {
@@ -90,6 +92,14 @@ func openServer() (*server, error) {
 	if err = readJSON(filepath.Join(root, "shared/protocol.json"), &s.config); err != nil {
 		return nil, err
 	}
+	for name, sql := range map[string]*string{"behavior-risk.sql": &s.behaviorRisk, "behavior-record.sql": &s.behaviorRecord, "behavior-burst.sql": &s.behaviorBurst, "behavior-claim.sql": &s.behaviorClaim, "behavior-learn.sql": &s.behaviorLearn} {
+		source, err := os.ReadFile(filepath.Join(root, "shared", name))
+		if err != nil {
+			return nil, err
+		}
+		*sql = string(source)
+	}
+
 	schema, err := os.ReadFile(filepath.Join(root, "shared/schema.sql"))
 	if err != nil {
 		return nil, err
@@ -778,7 +788,55 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 	return map[string]any{"mark": gate.mark, "salt": gate.salt, "work": 10000 << (gate.difficulty - 10)}, nil
 }
 
-func (s *server) verify(ctx context.Context, data payload, id string, now int64) (map[string]any, error) {
+func (s *server) weighBehavior(ctx context.Context, tx *sql.Tx, signals json.RawMessage, id, mode, ip string, now int64, gate challengeGate) (bool, error) {
+	var assessed, score, penalty, retry, fast, train int
+	source := digest(s.secret + "|reputation|source|" + ip)
+	err := tx.QueryRowContext(ctx, s.behaviorRisk, id, string(signals), source, now, mode).Scan(&assessed, &score, &penalty, &retry, &fast, &train)
+	if err != nil {
+		return false, err
+	}
+	if fast > 0 {
+		if _, err = tx.ExecContext(ctx, s.behaviorBurst, gate.device, (now/20+1)*20); err != nil {
+			return false, err
+		}
+	}
+	if assessed > 0 {
+		if _, err = tx.ExecContext(ctx, s.behaviorRecord, now/86400, min(score, 1), retry); err != nil {
+			return false, err
+		}
+	}
+	if penalty > 0 {
+		if err = recordReputation(ctx, tx, gate, penalty, now); err != nil {
+			return false, err
+		}
+	}
+	if train > 0 {
+		var sample struct {
+			Input   string
+			Elapsed int
+			First   int `json:"first_ms"`
+		}
+		if err := json.Unmarshal(signals, &sample); err != nil {
+			return false, err
+		}
+		claim, err := tx.ExecContext(ctx, s.behaviorClaim, id, mode, sample.Input, now)
+		if err != nil {
+			return false, err
+		}
+		n, err := claim.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n > 0 {
+			if _, err := tx.ExecContext(ctx, s.behaviorLearn, id, mode, sample.Input, sample.Elapsed, sample.First, now); err != nil {
+				return false, err
+			}
+		}
+	}
+	return retry == 1, nil
+}
+
+func (s *server) verify(ctx context.Context, data payload, id string, now int64, ip string) (map[string]any, error) {
 	gate, err := s.requireGate(ctx, id, data, now)
 	if err != nil {
 		return nil, err
@@ -803,6 +861,16 @@ func (s *server) verify(ctx context.Context, data payload, id string, now int64)
 		return nil, err
 	}
 	defer tx.Rollback()
+	retry, err := s.weighBehavior(ctx, tx, data["behavior"], id, mode, ip, now, gate)
+	if err != nil {
+		return nil, err
+	}
+	if retry {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return nil, fail(403, "behavior_retry")
+	}
 	token := hex.EncodeToString(randomBytes(32))
 	if stored, err := tx.ExecContext(ctx, "INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)", digest(token), mode, now+120, id, now); err != nil {
 		return nil, err
@@ -880,7 +948,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 			return nil, err
 		}
 	}
-	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing"} {
+	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing", "behavior_bursts", "behavior_training_claims"} {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires<=?", now); err != nil {
 			return nil, err
 		}
@@ -925,7 +993,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 	case "puzzle":
 		return s.puzzle(ctx, data, secure.id, now, risk)
 	case "verify":
-		return s.verify(ctx, data, secure.id, now)
+		return s.verify(ctx, data, secure.id, now, risk.ip)
 	default:
 		return s.redeem(ctx, data, now)
 	}

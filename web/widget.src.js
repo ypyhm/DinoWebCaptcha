@@ -59,6 +59,7 @@
         challenge_unavailable: '题目已过期，请换题',
         generation_expired: '验证资源已换代，请刷新页面',
         rate_limited: '请求过于频繁，请稍后再试',
+        behavior_retry: '请更换一道验证题',
     };
     const instructions = { slider: '拖动滑条对齐缺口', 'slider-v2': '沿弧线拖动滑块对齐缺口', curve: '分别调整两条滑杆，使虚线与深色实线重合', text: '按顺序点击', icon: '按顺序点击图标' };
 
@@ -212,7 +213,68 @@
             return piece;
         },
 
-        async __MN_render__(board, container, signal) {
+        __MN_behavior__(enabled) {
+            if (!enabled) return {
+                ready() {},
+                bind(control, type, accept) { control.addEventListener(type, accept); },
+                report() { return undefined; },
+            };
+            let started = 0, trusted = 0, synthetic = 0, previous = null;
+            let minGap = null, maxGap = null, firstMs = null, input = 'unknown';
+            let dragMoves = 0, dragTurns = 0;
+            function note(event, channel) {
+                if (!event.isTrusted) {
+                    synthetic = Math.min(255, synthetic + 1);
+                    return;
+                }
+                if (trusted === 0) input = channel;
+                else if (input !== channel) input = 'unknown';
+                const now = performance.now();
+                if (firstMs === null) firstMs = Math.max(0, Math.round(now - started));
+                if (previous !== null) {
+                    const gap = Math.round(now - previous);
+                    minGap = minGap === null ? gap : Math.min(minGap, gap);
+                    maxGap = maxGap === null ? gap : Math.max(maxGap, gap);
+                }
+                previous = now;
+                trusted = Math.min(255, trusted + 1);
+            }
+            return {
+                ready() { started = performance.now(); },
+                bind(control, type, accept) {
+                    let modality = 'unknown';
+                    let dragX = null, direction = 0;
+                    control.addEventListener('pointerdown', event => {
+                        if (event.isTrusted && ['mouse', 'touch', 'pen'].includes(event.pointerType)) modality = event.pointerType;
+                        dragX = type === 'input' && event.isTrusted && event.pointerType === 'mouse' ? event.clientX : null;
+                        direction = 0;
+                    });
+                    if (type === 'input') control.addEventListener('pointermove', event => {
+                        if (!event.isTrusted || dragX === null || event.pointerType !== 'mouse' || !(event.buttons & 1)) return;
+                        const delta = event.clientX - dragX;
+                        if (Math.abs(delta) < 2) return;
+                        dragX = event.clientX;
+                        const next = Math.sign(delta);
+                        dragMoves = Math.min(255, dragMoves + 1);
+                        if (direction !== 0 && direction !== next) dragTurns = Math.min(255, dragTurns + 1);
+                        direction = next;
+                    });
+                    control.addEventListener('keydown', event => { if (event.isTrusted) modality = 'keyboard'; });
+                    control.addEventListener(type, event => {
+                        if (accept(event) === false) return;
+                        const channel = type === 'click' && event.detail === 0 ? 'assistive' : modality;
+                        note(event, channel);
+                    });
+                },
+                report() {
+                    return {v: 1, input, elapsed: Math.min(180000, Math.max(0, Math.round(performance.now() - started))),
+                        first_ms: firstMs, trusted, synthetic, min_gap: minGap, max_gap: maxGap,
+                        drag_moves: dragMoves, drag_turns: dragTurns};
+                },
+            };
+        },
+
+        async __MN_render__(board, container, signal, behavior) {
             const canvas = document.createElement('canvas');
             canvas.width = 300;
             canvas.height = 150;
@@ -235,12 +297,13 @@
             context.imageSmoothingQuality = 'high';
             if (hint) container.append(hint);
             container.append(canvas);
+            behavior.ready();
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
                 const targetCount = board.target_count;
                 context.drawImage(background, 0, 0);
-                canvas.addEventListener('click', event => {
-                    if (clicks.length === targetCount) return;
+                behavior.bind(canvas, 'click', event => {
+                    if (clicks.length === targetCount) return false;
                     const rect = canvas.getBoundingClientRect();
                     const x = Math.min(299, Math.floor((event.clientX - rect.left) * 300 / rect.width));
                     const y = Math.min(149, Math.floor((event.clientY - rect.top) * 150 / rect.height));
@@ -301,10 +364,10 @@
                     context.stroke();
                 }
             }
-            input.addEventListener('input', draw);
+            behavior.bind(input, 'input', draw);
             container.append(input);
             if (second) {
-                second.addEventListener('input', draw);
+                behavior.bind(second, 'input', draw);
                 container.append(second);
             }
             draw();
@@ -344,17 +407,19 @@
                     const nonce = await solveHashwx(url, init, signal);
                     const board = await methods.__MN_post__(url, 'puzzle', {mark: init.mark, nonce}, signal, session);
                     if (signal.aborted) return;
+                    const behavior = methods.__MN_behavior__(board.behavior_enabled === true);
                     async function submit(answer) {
                         status.textContent = '正在验证…';
                         try {
-                            const {token} = await methods.__MN_post__(url, 'verify', {answer, mark: init.mark}, signal, session);
+                            const {token} = await methods.__MN_post__(url, 'verify',
+                                {answer, mark: init.mark, behavior: behavior.report()}, signal, session);
                             if (signal.aborted) return;
                             status.textContent = '验证成功';
                             panel.replaceChildren(status);
                             onSuccess(token);
                         } catch (err) { error(err.message); }
                     }
-                    const answer = await methods.__MN_render__(board, panel, signal);
+                    const answer = await methods.__MN_render__(board, panel, signal, behavior);
                     status.textContent = instructions[board.mode];
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();

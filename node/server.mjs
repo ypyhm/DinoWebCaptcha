@@ -156,7 +156,7 @@ function recordReputation({source, device}, amount, now) {
 function issuePuzzle(data, now, id, ip) {
     const row = query('SELECT mode,key FROM challenges WHERE id=? AND expires>? AND answer IS NULL', id, now);
     if (!row || !config.modes.includes(row.mode)) throw fail(409, 'challenge_unavailable');
-    const settings = query('SELECT fp_limit,scatter FROM runtime_policy');
+    const settings = query('SELECT scatter,mode AS behavior_mode FROM runtime_policy CROSS JOIN behavior_policy');
     const gate = requireGate(data, id, now);
     const nonce = data.nonce;
     if (!hashwx.verify(gate.salt, nonce, 10000 * 2 ** (gate.difficulty - 10))) {
@@ -167,7 +167,7 @@ function issuePuzzle(data, now, id, ip) {
     const [board, answer] = makeBoard(row.mode, rgb, settings.scatter);
     const changed = run('UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL', JSON.stringify(answer), id, now);
     if (!changed.changes) throw fail(409, 'challenge_unavailable');
-    return {mode: row.mode, ...board};
+    return {mode: row.mode, ...board, behavior_enabled: settings.behavior_mode !== 0};
 }
 
 function validFingerprintValue(value) {
@@ -222,7 +222,25 @@ function requireGate(data, id, now) {
     }
     return gate;
 }
-function verify(data, now, id) {
+const behaviorRisk = readFileSync(new URL('../shared/behavior-risk.sql', import.meta.url), 'utf8');
+const behaviorBurst = readFileSync(new URL('../shared/behavior-burst.sql', import.meta.url), 'utf8');
+const behaviorRecord = readFileSync(new URL('../shared/behavior-record.sql', import.meta.url), 'utf8');
+
+const behaviorClaim = readFileSync(new URL('../shared/behavior-claim.sql', import.meta.url), 'utf8');
+const behaviorLearn = readFileSync(new URL('../shared/behavior-learn.sql', import.meta.url), 'utf8');
+
+function weighBehavior(data, id, mode, now, ip, gate) {
+    const source = sha(secret + '|reputation|source|' + ip.address).toString('hex');
+    const result = query(behaviorRisk, id, JSON.stringify(data ?? null), source, now, mode);
+    if (result.fast) run(behaviorBurst, gate.device, (Math.floor(now / 20) + 1) * 20);
+    if (result.assessed) run(behaviorRecord, Math.floor(now / 86400), Number(result.score > 0), result.retry);
+    if (result.penalty) recordReputation(gate, result.penalty, now);
+    if (result.train && run(behaviorClaim, id, mode, data.input, now).changes) {
+        run(behaviorLearn, id, mode, data.input, data.elapsed, data.first_ms, now);
+    }
+    return result.retry === 1;
+}
+function verify(data, now, id, ip) {
     const gate = requireGate(data, id, now);
     const row = query('DELETE FROM challenges WHERE id=? AND expires>? AND answer IS NOT NULL RETURNING mode,answer', id, now);
     if (!row) throw fail(409, 'challenge_unavailable');
@@ -231,15 +249,20 @@ function verify(data, now, id) {
         throw fail(400, 'incorrect_answer');
     }
     const token = randomBytes(32).toString('hex');
+    let retry;
     db.exec('BEGIN IMMEDIATE');
     try {
-        if (!run('INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', sha(token).toString('hex'), row.mode, now + 120, id, now).changes) throw fail(409,'challenge_unavailable');
-        run('UPDATE js_generations SET successes=successes+1 WHERE id=?', id.slice(0, 16));
+        retry = weighBehavior(data.behavior, id, row.mode, now, ip, gate);
+        if (!retry) {
+            if (!run('INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', sha(token).toString('hex'), row.mode, now + 120, id, now).changes) throw fail(409,'challenge_unavailable');
+            run('UPDATE js_generations SET successes=successes+1 WHERE id=?', id.slice(0, 16));
+        }
         db.exec('COMMIT');
     } catch (error) {
         db.exec('ROLLBACK');
         throw error;
     }
+    if (retry) throw fail(403, 'behavior_retry');
     return {token};
 }
 function redeem(data, now) {
@@ -350,7 +373,7 @@ const server = createServer(async (request, response) => {
             const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
             consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
         }
-        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
         if (ip) {

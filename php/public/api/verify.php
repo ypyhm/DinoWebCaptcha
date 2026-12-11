@@ -14,12 +14,16 @@ Api::serve('verify', static function (Api $api, object $request, string $id): ar
     $token = bin2hex(random_bytes(32));
     $api->db->beginTransaction();
     try {
-        if (!$api->statement('INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', hash('sha256',$token),$row['mode'],$api->now+120,$id,$api->now)->rowCount()) throw new ApiError('challenge_unavailable',409);
-        $api->statement('UPDATE js_generations SET successes=successes+1 WHERE id=?', substr($id, 0, 16));
+        $retry = $api->weighBehavior($request->behavior ?? null, $id, $row['mode'], $gate);
+        if (!$retry) {
+            if (!$api->statement('INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)', hash('sha256',$token),$row['mode'],$api->now+120,$id,$api->now)->rowCount()) throw new ApiError('challenge_unavailable',409);
+            $api->statement('UPDATE js_generations SET successes=successes+1 WHERE id=?', substr($id, 0, 16));
+        }
         $api->db->commit();
     } catch (Throwable $error) {
         $api->db->rollBack();
         throw $error;
     }
+    if ($retry) throw new ApiError('behavior_retry', 403);
     return ['token' => $token];
 });

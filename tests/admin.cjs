@@ -46,6 +46,17 @@ async function verify() {
         assert.notEqual(rotated.app_secret, first.app_secret);
         assert.equal((await call('/settings', 'POST', JSON.stringify({ipnet_enabled: 1}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({chunk_count: 2}))).status, 400);
+        assert.equal((await call('/settings', 'POST', JSON.stringify({behavior_mode: 3}))).status, 400);
+        assert.equal((await call('/settings', 'POST', JSON.stringify({behavior_mode: 1}))).status, 200);
+        db.prepare('INSERT INTO behavior_daily VALUES(?,?,?,?)').run(Math.floor(Date.now()/86400000), 7, 3, 1);
+        const behaviorSnapshot = await (await call('/settings', 'GET')).json();
+        assert.equal(behaviorSnapshot.settings.behavior_mode, 1);
+        assert.deepEqual(behaviorSnapshot.behavior, {assessed: 7, elevated: 3, retried: 1});
+        db.prepare('INSERT INTO behavior_models VALUES(?,?,?,?,?,?,?,?,?)')
+            .run('checkout', 'slider', 'mouse', 32, 4300, 910, 900, 200, Math.floor(Date.now()/1000));
+        db.prepare('INSERT INTO behavior_models VALUES(?,?,?,?,?,?,?,?,?)')
+            .run('account', 'text', 'touch', 2, 6500, 1800, 1900, 500, Math.floor(Date.now()/1000));
+        assert.deepEqual((await (await call('/settings', 'GET')).json()).learning, {cohorts: 2, ready: 1, samples: 34});
         assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,
             obfuscation: 'light', outside_limit: 7, scatter: 4, chunk_count: 3, self_defending: 1, string_calls: 0}))).status, 200);
         const {settings: saved} = await (await call('/settings', 'GET')).json();

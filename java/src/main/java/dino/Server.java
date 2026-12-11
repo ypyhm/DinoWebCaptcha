@@ -43,6 +43,7 @@ public final class Server {
     private static final HexFormat HEX = HexFormat.of();
     private static final Set<String> STAGES = Set.of("/api/init", "/api/puzzle", "/api/verify", "/api/token");
     private final Path root = Path.of(env("DINO_ROOT", ".")).toAbsolutePath().normalize();
+    private final String behaviorRisk, behaviorRecord, behaviorBurst, behaviorClaim, behaviorLearn;
     private final Path database = Path.of(env("DINO_DB", root.resolve("var/java.sqlite").toString())).toAbsolutePath();
     private final String secret = env("DINO_SECRET", "");
     private final Protocol protocol;
@@ -67,6 +68,11 @@ public final class Server {
         protocol = JSON.fromJson(Files.readString(root.resolve("shared/protocol.json")), Protocol.class);
         Files.createDirectories(database.getParent());
         Class.forName("org.sqlite.JDBC");
+        behaviorRisk = Files.readString(root.resolve("shared/behavior-risk.sql"));
+        behaviorBurst = Files.readString(root.resolve("shared/behavior-burst.sql"));
+        behaviorClaim = Files.readString(root.resolve("shared/behavior-claim.sql"));
+        behaviorLearn = Files.readString(root.resolve("shared/behavior-learn.sql"));
+        behaviorRecord = Files.readString(root.resolve("shared/behavior-record.sql"));
         String schema = Files.readString(root.resolve("shared/schema.sql"));
         try (var connection = connect(); var statement = connection.createStatement()) {
             statement.execute("PRAGMA journal_mode=WAL");
@@ -483,7 +489,33 @@ public final class Server {
         return Map.of("mark", mark, "salt", salt, "work", 10000 << (difficulty - 10));
     }
 
-    private Map<String, ?> verify(Connection db, Envelope envelope, long now) throws Exception {
+    private boolean weighBehavior(Connection db, Envelope envelope, String mode, long now, String ip, ChallengeGate gate) throws SQLException {
+        var signals = envelope.data.get("behavior");
+        int assessed, score, penalty, retry, fast, train;
+        try (var query = prepare(db, behaviorRisk, envelope.id, JSON.toJson(signals),
+                digest(secret + "|reputation|source|" + ip), now, mode); var row = query.executeQuery()) {
+            if (!row.next()) return false;
+            assessed = row.getInt(1);
+            score = row.getInt(2);
+            penalty = row.getInt(3);
+            retry = row.getInt(4);
+            fast = row.getInt(5);
+            train = row.getInt(6);
+        }
+        if (fast > 0) exec(db, behaviorBurst, gate.device, (now / 20 + 1) * 20);
+        if (assessed > 0) exec(db, behaviorRecord, now / 86400, score > 0 ? 1 : 0, retry);
+        if (penalty > 0) recordReputation(db, gate.source, gate.device, penalty, now);
+        if (train > 0) {
+            var sample = signals.getAsJsonObject();
+            String input = text(sample, "input");
+            if (exec(db, behaviorClaim, envelope.id, mode, input, now) > 0) {
+                exec(db, behaviorLearn, envelope.id, mode, input, sample.get("elapsed").getAsInt(), sample.get("first_ms").getAsInt(), now);
+            }
+        }
+        return retry == 1;
+    }
+
+    private Map<String, ?> verify(Connection db, Envelope envelope, long now, String ip) throws Exception {
         var gate = requireGate(db, envelope, now);
         String mode, expected;
         try (var query = prepare(db, "DELETE FROM challenges WHERE id=? AND expires>? AND answer IS NOT NULL RETURNING mode,answer", envelope.id, now);
@@ -497,15 +529,20 @@ public final class Server {
             throw new ApiError(400, "incorrect_answer");
         }
         String token = HEX.formatHex(random(32));
+        boolean retry;
         db.setAutoCommit(false);
         try {
-            if (exec(db,"INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",digest(token),mode,now+120,envelope.id,now)!=1) throw new ApiError(409,"challenge_unavailable");
-            exec(db, "UPDATE js_generations SET successes=successes+1 WHERE id=?", envelope.id.substring(0, 16));
+            retry = weighBehavior(db, envelope, mode, now, ip, gate);
+            if (!retry) {
+                if (exec(db,"INSERT INTO scoped_tokens_v9 SELECT ?,site_key,purpose,origin,audience,?,flow,? FROM challenge_scope_v9 WHERE id=? AND expires>? AND EXISTS (SELECT 1 FROM challenge_timing WHERE challenge_timing.id=challenge_scope_v9.id AND CAST((julianday()-2440587.5)*86400000 AS INTEGER)-shown_ms>=180)",digest(token),mode,now+120,envelope.id,now)!=1) throw new ApiError(409,"challenge_unavailable");
+                exec(db, "UPDATE js_generations SET successes=successes+1 WHERE id=?", envelope.id.substring(0, 16));
+            }
             db.commit();
         } catch (SQLException error) {
             db.rollback();
             throw error;
         }
+        if (retry) throw new ApiError(403, "behavior_retry");
         return Map.of("token", token);
     }
 
@@ -617,7 +654,7 @@ public final class Server {
                 int stageLimit = stage.equals("init") ? (risk.maximum + 1) / 2 : 24;
                 limit(db, stage + "|" + risk.ip, now, Math.min(risk.maximum, stageLimit), 1);
             }
-            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
+            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
             var request = protect(db, stage, body, now, exchange.getRequestHeaders().getFirst("Authorization"));
             try {
                 if (!stage.equals("token")) {
@@ -640,7 +677,7 @@ public final class Server {
                 Map<String, ?> result = switch (stage) {
                     case "init" -> initialize(db, request, now, risk);
                     case "puzzle" -> puzzle(db, request, now, risk);
-                    case "verify" -> verify(db, request, now);
+                    case "verify" -> verify(db, request, now, risk.ip);
                     default -> redeem(db, request, now);
                 };
                 return new Result(200, seal(request, result));

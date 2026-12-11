@@ -197,6 +197,7 @@ def verify_contract(base, db):
         return tuple(png_rows(encoded)[1:4])
 
     with closing(sqlite3.connect(db)) as storage, storage:
+        storage.execute("UPDATE behavior_policy SET mode=0")
         source = bytes(channel for y in range(150) for x in range(300) for channel in pixel(x, y))
         storage.execute("INSERT INTO backgrounds(rgb,created) VALUES(?,?)", (source, int(time.time())))
 
@@ -489,6 +490,57 @@ def verify_contract(base, db):
     assert source == sha256((SECRET + "|reputation|source|" + ip).encode()).hexdigest()
     assert device == sha256((SECRET + "|reputation|device|" + sha256(wire.encode()).hexdigest()).encode()).hexdigest()
 
+    def behavior_attempt(policy, signals, expected_status=200, moved=False, repeat=False, wall=240):
+        with closing(sqlite3.connect(db)) as storage, storage:
+            storage.execute("DELETE FROM limits")
+            storage.execute("DELETE FROM reputation")
+            storage.execute("DELETE FROM behavior_bursts")
+            storage.execute("DELETE FROM behavior_daily")
+            storage.execute("UPDATE behavior_policy SET mode=?", (policy,))
+        gate = init_for("auto", active)
+        session = gate["id"], b64decode(gate["key"])
+        board, proof = get_board(gate, session)
+        assert board["behavior_enabled"] is (policy != 0)
+        with closing(sqlite3.connect(db)) as storage, storage:
+            stored, = storage.execute("SELECT answer FROM challenges WHERE id=?", (gate["id"],)).fetchone()
+            if repeat:
+                storage.execute("INSERT INTO behavior_bursts SELECT device,3,? FROM hashwx_gates WHERE id=?",
+                                (int(time.time()) + 20, gate["id"]))
+            storage.execute("UPDATE challenge_timing SET shown_ms=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)-? WHERE id=?",
+                            (wall, gate["id"]))
+        data = {"answer": json.loads(stored), "mark": proof["mark"]}
+        if signals is not None:
+            data["behavior"] = signals
+        headers = {"X-Real-IP": "198.51.100.66"} if moved else None
+        result = exchange(base, "verify", data, session, expected_status, headers)
+        if expected_status == 403:
+            assert result == {"error": "behavior_retry"}
+            assert exchange(base, "verify", data, session, 409, headers)["error"] == "challenge_unavailable"
+        else:
+            assert "token" in result
+        with closing(sqlite3.connect(db)) as storage:
+            totals = storage.execute("SELECT assessed,elevated,retried FROM behavior_daily").fetchone()
+            score, = storage.execute("SELECT coalesce(sum(score),0) FROM reputation").fetchone()
+        return totals, score
+
+    natural = {"v": 1, "input": "keyboard", "elapsed": 200, "trusted": 8, "synthetic": 0, "min_gap": 5, "max_gap": 6}
+    contradictory = natural | {"input": "unknown", "elapsed": 60000, "trusted": 0, "synthetic": 4}
+    assert behavior_attempt(2, natural) == ((1, 0, 0), 0)
+    assert behavior_attempt(1, contradictory, moved=True) == ((1, 1, 0), 0)
+    assert behavior_attempt(2, contradictory, expected_status=403, moved=True) == ((1, 1, 1), 6)
+    assert behavior_attempt(2, None, repeat=True) == ((1, 1, 0), 4)
+    assert behavior_attempt(0, contradictory, moved=True) == (None, 0)
+    training_sample = natural | {"input": "mouse", "first_ms": 900, "elapsed": 3200, "min_gap": 110, "max_gap": 270}
+    assert behavior_attempt(1, training_sample, wall=4000) == ((1, 0, 0), 0)
+    assert behavior_attempt(1, training_sample, wall=4000) == ((1, 0, 0), 0)
+    with closing(sqlite3.connect(db)) as storage, storage:
+        assert storage.execute("SELECT site_key,challenge_mode,input,samples,elapsed_center,first_center FROM behavior_models").fetchall() == [
+            ("default", "slider", "mouse", 1, 3200.0, 900.0)
+        ]
+        storage.execute("UPDATE behavior_models SET samples=32,elapsed_deviation=200,first_deviation=80")
+    fast_relative = training_sample | {"first_ms": 100, "elapsed": 350}
+    assert behavior_attempt(2, fast_relative, wall=550) == ((1, 1, 0), 4)
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -511,7 +563,7 @@ def main():
             "php": [args.php, "-S", f"127.0.0.1:{port}", "-t", "php/public", "php/router.php"],
             "node": ["node", "node/server.mjs"],
             "python": [os.sys.executable, "python/server.py"],
-            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.0.0.jar"],
+            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.1.0.jar"],
             "go": [args.go_server],
         }
         with tempfile.TemporaryFile() as log:
