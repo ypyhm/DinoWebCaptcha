@@ -571,7 +571,7 @@ def main():
             "php": [args.php, "-S", f"127.0.0.1:{port}", "-t", "php/public", "php/router.php"],
             "node": ["node", "node/server.mjs"],
             "python": [os.sys.executable, "python/server.py"],
-            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.2.0.jar"],
+            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.3.0.jar"],
             "go": [args.go_server],
         }
         with tempfile.TemporaryFile() as log:

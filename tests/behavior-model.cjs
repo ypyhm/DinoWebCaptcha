@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
+const {runInNewContext} = require('node:vm');
 
 const db = new DatabaseSync(':memory:');
 const sql = name => readFileSync(join(__dirname, '../shared', name + '.sql'), 'utf8');
@@ -27,6 +28,15 @@ assert.equal(testRisk(sample, 4500, 'slider', 'new-source').train, 0);
 assert.equal(testRisk({...sample, synthetic: 1}).train, 0);
 assert.equal(testRisk({...sample, first_ms: undefined}).train, 0);
 assert.equal(testRisk({...sample, elapsed: 5000}, 4500).train, 0);
+const linear = Array.from({length: 12}, () => [32, 25, 0]);
+const natural = [[34, 16, 1],[44, 43, 3],[36, 50, -2],[125, 7, 0],[31, 42, 1],[34, 60, 0],
+    [44,-12, 0],[29, 28, 1],[46, 24, 0],[32,12, -2]];
+assert.equal(testRisk({...sample,stroke:linear}).train, 0);
+assert.equal(testRisk({...sample,stroke:linear}).score, 0);
+assert.equal(testRisk({...sample,stroke:natural}).train, 1);
+assert.equal(testRisk({...sample,stroke:linear,input:'touch'}).train, 1);
+assert.equal(testRisk({...sample,stroke:[...linear.slice(1),'invalid']}).train, 1);
+assert.equal(testRisk({...sample,first_ms:60,elapsed:120,stroke:linear},600).score,2);
 assert.equal(claim.run('a', 'slider', 'mouse', now).changes, 1);
 assert.equal(claim.run('a', 'slider', 'mouse', now + 1).changes, 0);
 db.exec("UPDATE hashwx_gates SET device='other-device'");
@@ -40,6 +50,7 @@ const fast = {...sample, first_ms: 80, elapsed: 300};
 assert.equal(testRisk(fast, 550).score, 0);
 db.exec('UPDATE behavior_models SET samples=32, elapsed_deviation=150, first_deviation=90');
 assert.equal(testRisk(fast, 550).score, 2);
+assert.equal(testRisk({...fast,stroke:linear}, 550).score, 3);
 assert.equal(testRisk(fast, 550).retry, 0);
 assert.equal(testRisk(fast, 550, 'curve').score, 0);
 assert.equal(testRisk({...fast,input:'touch'}, 550).score, 0);
@@ -66,4 +77,26 @@ assert.equal(db.prepare('SELECT samples FROM behavior_models').get().samples, 1)
 db.exec('UPDATE behavior_policy SET mode=0');
 assert.equal(testRisk(sample).train, 0);
 db.close();
+const runtime = {script:'https://example.com/load.js',parts:{}};
+let clock = 0;
+runInNewContext(readFileSync(join(__dirname, '../web/widget.src.js'), 'utf8'), {
+    URL, window: {__DINO_OSS_RUNTIME__:runtime}, performance: {now: () => clock},
+});
+function capture(length, pointerType = 'mouse') {
+    const handlers = new Map();
+    const control = {getBoundingClientRect: () => ({width:256}), addEventListener: (name, call) => handlers.set(name, call)};
+    const behavior = runtime.parts.widget.methods.__MN_behavior__(true);
+    behavior.ready();
+    behavior.bind(control,'input',()=>{});
+    const emit = (name, x) => handlers.get(name)({isTrusted:true,pointerId:1,pointerType,buttons:1,clientX:x,clientY:2});
+    emit('pointerdown',0);
+    for (let i=1;i<=length;i++) { clock+=32; emit('pointermove',i*8); }
+    emit('input',length*8);
+    emit('pointerup',length*8);
+    return behavior.report();
+}
+assert.equal(capture(12).stroke.length,12);
+assert.equal(capture(12).stroke[0].join(','),'32,32,0');
+assert.equal(capture(29).stroke,undefined);
+assert.equal(capture(12,'touch').stroke,undefined);
 console.log('Dynamic behavior model passed warmup, eligibility, calibration, isolation, expiry and enforcement checks.');

@@ -251,6 +251,7 @@
             let started = 0, trusted = 0, synthetic = 0, previous = null;
             let minGap = null, maxGap = null, firstMs = null, input = 'unknown';
             let dragMoves = 0, dragTurns = 0;
+            let stroke;
             function note(event, channel) {
                 if (!event.isTrusted) {
                     synthetic = Math.min(255, synthetic + 1);
@@ -273,13 +274,30 @@
                 bind(control, type, accept) {
                     let modality = 'unknown';
                     let dragX = null, direction = 0;
+                    let pointer;
                     control.addEventListener('pointerdown', event => {
                         if (event.isTrusted && ['mouse', 'touch', 'pen'].includes(event.pointerType)) modality = event.pointerType;
                         dragX = type === 'input' && event.isTrusted && event.pointerType === 'mouse' ? event.clientX : null;
                         direction = 0;
+                        if (dragX !== null) pointer = {id: event.pointerId, x: event.clientX, y: event.clientY,
+                            time: performance.now(), width: Math.max(1, control.getBoundingClientRect().width), steps: []};
                     });
                     if (type === 'input') control.addEventListener('pointermove', event => {
                         if (!event.isTrusted || dragX === null || event.pointerType !== 'mouse' || !(event.buttons & 1)) return;
+                        if (pointer?.id === event.pointerId) {
+                            const time = performance.now();
+                            const dt = Math.round(time - pointer.time);
+                            if (dt >= 28) {
+                                const dx = Math.round((event.clientX - pointer.x) * 1024 / pointer.width);
+                                const dy = Math.round((event.clientY - pointer.y) * 1024 / pointer.width);
+                                if (dt > 1200 || Math.abs(dx) > 1024 || Math.abs(dy) > 1024 || pointer.steps.length >= 28) {
+                                    pointer = undefined;
+                                } else {
+                                    pointer.steps.push([dt, dx, dy]);
+                                    Object.assign(pointer, {time, x: event.clientX, y: event.clientY});
+                                }
+                            }
+                        }
                         const delta = event.clientX - dragX;
                         if (Math.abs(delta) < 2) return;
                         dragX = event.clientX;
@@ -288,6 +306,15 @@
                         if (direction !== 0 && direction !== next) dragTurns = Math.min(255, dragTurns + 1);
                         direction = next;
                     });
+                    if (type === 'input') {
+                        control.addEventListener('pointerup', event => {
+                            if (event.isTrusted && pointer?.id === event.pointerId && pointer.steps.length >= 8 &&
+                                (!stroke || pointer.steps.length > stroke.length)) stroke = pointer.steps;
+                            pointer = undefined;
+                            dragX = null;
+                        });
+                        control.addEventListener('pointercancel', () => { pointer = undefined; dragX = null; });
+                    }
                     control.addEventListener('keydown', event => { if (event.isTrusted) modality = 'keyboard'; });
                     control.addEventListener(type, event => {
                         if (accept(event) === false) return;
@@ -298,7 +325,7 @@
                 report() {
                     return {v: 1, input, elapsed: Math.min(180000, Math.max(0, Math.round(performance.now() - started))),
                         first_ms: firstMs, trusted, synthetic, min_gap: minGap, max_gap: maxGap,
-                        drag_moves: dragMoves, drag_turns: dragTurns};
+                        drag_moves: dragMoves, drag_turns: dragTurns, stroke: input === 'mouse' ? stroke : undefined};
                 },
             };
         },

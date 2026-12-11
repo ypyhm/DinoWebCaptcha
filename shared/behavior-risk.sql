@@ -1,5 +1,5 @@
 WITH inputs(id, signals, source, now, challenge_mode) AS (
-  SELECT ?1, CASE WHEN length(?2) <= 512 AND json_valid(?2) THEN ?2 ELSE '{}' END, ?3, ?4, ?5
+  SELECT ?1, CASE WHEN length(?2) <= 1400 AND json_valid(?2) THEN ?2 ELSE '{}' END, ?3, ?4, ?5
 ), context AS (
   SELECT inputs.*, s.site_key, p.mode AS policy,
          json_extract(signals,'$.input') AS modality,
@@ -21,10 +21,33 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
            AND json_type(signals,'$.synthetic')='integer' AND json_extract(signals,'$.synthetic') BETWEEN 0 AND 255
            AND json_extract(signals,'$.input') IN ('mouse','touch','pen','keyboard','assistive','unknown') AS valid
     FROM context
+), stroke_segments AS (
+  SELECT CASE WHEN j.type='array' THEN json_extract(j.value,'$[0]') END AS dt,
+         CASE WHEN j.type='array' THEN json_extract(j.value,'$[1]') END AS dx,
+         CASE WHEN j.type='array' THEN json_extract(j.value,'$[2]') END AS dy,
+         CASE WHEN j.type='array' THEN json_array_length(j.value) ELSE 0 END AS arity
+    FROM checked c, json_each(c.signals,'$.stroke') j
+   WHERE c.valid AND c.modality='mouse' AND c.challenge_mode IN ('slider','slider-v2','curve')
+     AND json_array_length(c.signals,'$.stroke') BETWEEN 8 AND 28
+), motion AS (
+  SELECT *, arity=3 AND typeof(dt)='integer' AND typeof(dx)='integer' AND typeof(dy)='integer'
+                  AND dt BETWEEN 28 AND 1200 AND dx BETWEEN -1024 AND 1024 AND dy BETWEEN -1024 AND 1024 AS clean,
+         abs(dx)+abs(dy) AS distance
+    FROM stroke_segments
+), motion_stats AS (
+  SELECT count(*) AS segments, sum(clean) AS clean, sum(dt) AS duration,
+         sum(abs(dx)) AS horizontal, abs(sum(dx)) AS net, sum(abs(dy)) AS vertical,
+         sum(dt>=110 OR distance<2) AS pauses,
+         avg(distance*1.0/nullif(dt,0)) AS mean_speed,
+         avg((distance*1.0/nullif(dt,0))*(distance*1.0/nullif(dt,0))) AS mean_square
+    FROM motion
 ), features AS (
   SELECT c.*, burst AND fast AS repeated,
          coalesce(valid AND json_extract(signals,'$.trusted')=0 AND json_extract(signals,'$.synthetic')>0,0) AS synthetic,
-         coalesce(valid AND json_extract(signals,'$.elapsed')>wall+1200,0) AS inconsistent,
+         coalesce(valid AND (elapsed>wall+1200 OR (stats.clean=stats.segments AND stats.duration>elapsed+250)),0) AS inconsistent,
+         coalesce(stats.segments>=10 AND stats.clean=stats.segments AND stats.horizontal>=220
+           AND stats.net>=stats.horizontal*0.96 AND stats.vertical<=stats.horizontal*0.06 AND stats.pauses=0
+           AND stats.mean_square<=stats.mean_speed*stats.mean_speed*1.015,0) AS flat_stroke,
          coalesce(fast AND valid AND json_type(signals,'$.drag_moves')='integer'
            AND json_extract(signals,'$.drag_moves') BETWEEN 10 AND 255 AND json_extract(signals,'$.drag_turns')=0,0) AS straight,
          valid AND json_extract(signals,'$.input')='mouse' AND json_extract(signals,'$.trusted')>=4
@@ -37,6 +60,7 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
            AND first_ms<max(60,min(m.first_center*0.60,m.first_center-3.0*m.first_deviation)),0) AS early_start
     FROM checked c LEFT JOIN behavior_models m ON m.site_key=c.site_key AND m.challenge_mode=c.challenge_mode
       AND m.input=c.modality AND m.updated>c.now-172800
+    CROSS JOIN motion_stats stats
 ), evaluated AS (
   SELECT *,
          CASE WHEN short_total AND early_start THEN 2
@@ -45,13 +69,14 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
            AND json_extract(signals,'$.trusted')>0 AND json_extract(signals,'$.synthetic')=0
            AND elapsed BETWEEN 450 AND 20000 AND first_ms>=90 AND wall BETWEEN 900 AND 30000 AND elapsed<=wall+150
            AND NOT moved AND prior=0 AND NOT burst AND NOT inconsistent AND NOT coalesce(uniform,0)
-           AND NOT (short_total AND early_start) AS train
+           AND NOT (short_total AND early_start) AND NOT flat_stroke AS train
     FROM features
 ), rated AS (
   SELECT policy, fast, moved, prior, train, coalesce(valid,0) OR repeated AS assessed,
          2 * synthetic + 2 * inconsistent + coalesce(uniform,0)
            + 2 * repeated + learned
            + (straight AND coalesce(uniform,0))
+           + (flat_stroke AND (repeated OR learned>0 OR (moved AND prior>=10)))
            + (fast AND (synthetic OR coalesce(uniform,0))) AS score,
          synthetic OR inconsistent OR (learned=2 AND repeated AND moved AND prior>=10) AS corroborated
     FROM evaluated
