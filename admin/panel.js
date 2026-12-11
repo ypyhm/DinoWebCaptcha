@@ -50,11 +50,11 @@ async function load() {
     const [snapshot, siteCatalog] = await Promise.all([request('/settings'), request('/sites')]);
     if (secret !== currentSecret) return;
     renderSites(siteCatalog.sites);
-    const {settings, backgrounds, behavior, learning} = snapshot;
+    const {settings, backgrounds, behavior, learning, trajectoryLearning} = snapshot;
     find('behavior-mode').value = settings.behavior_mode;
     find('demo-enabled').checked = settings.demo_enabled === 1;
     find('behavior-totals').textContent = `近 7 天 · 已评估 ${behavior.assessed} · 风险信号 ${behavior.elevated} · 要求换题 ${behavior.retried}`;
-    find('behavior-learning').textContent = `动态基线 · 生效 ${learning.ready}/${learning.cohorts} 组 · 累计 ${learning.samples} 个样本`;
+    find('behavior-learning').textContent = `时间基线 · 生效 ${learning.ready}/${learning.cohorts} 组 · ${learning.samples} 个样本；轨迹基线 · 生效 ${trajectoryLearning.ready}/${trajectoryLearning.cohorts} 组 · ${trajectoryLearning.samples} 个样本`;
     for (const key of Object.keys(fields)) find(key).value = settings[key];
     find('obfuscation').value = settings.obfuscation;
     find('chunk_count').value = settings.chunk_count;

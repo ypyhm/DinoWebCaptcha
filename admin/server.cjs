@@ -210,9 +210,11 @@ createServer(async (req, res) => {
             const exportedAt = new Date().toISOString();
             const cohorts = db.prepare(`SELECT site_key, challenge_mode, input, samples, elapsed_center, elapsed_deviation,
                 first_center, first_deviation, updated FROM behavior_models ORDER BY site_key,challenge_mode,input`).all();
+            const trajectoryCohorts = db.prepare(`SELECT site_key, challenge_mode, metric, samples, center, deviation, expires
+                FROM behavior_motion_models WHERE expires>? ORDER BY site_key,challenge_mode,metric`).all(Math.floor(Date.now()/1000));
             res.writeHead(200, {'Content-Type': 'application/octet-stream',
                 'Content-Disposition': 'attachment; filename="dino-behavior-' + exportedAt.slice(0,10) + '.modal"'});
-            return res.end(JSON.stringify({format: 'dinowebcaptcha.behavior-model', version: 1, exportedAt, cohorts}, null, 2) + '\n');
+            return res.end(JSON.stringify({format: 'dinowebcaptcha.behavior-model', version: 2, exportedAt, cohorts, trajectoryCohorts}, null, 2) + '\n');
         }
         if (req.method === 'GET' && path === '/sites') return json(res, 200, {sites: db.prepare(`
             SELECT captcha_sites.*, captcha_app_credentials.site_key IS NOT NULL AS has_secret
@@ -234,9 +236,12 @@ createServer(async (req, res) => {
                 coalesce(sum(retried),0) AS retried FROM behavior_daily WHERE day>=?`).get(Math.floor(Date.now()/86400000)-6);
             const learning = db.prepare(`SELECT count(*) AS cohorts, count(CASE WHEN samples>=32 THEN 1 END) AS ready,
                 coalesce(sum(samples),0) AS samples FROM behavior_models WHERE updated>?`).get(Math.floor(Date.now()/1000)-172800);
+            const trajectoryLearning = db.prepare(`SELECT count(*) AS cohorts, count(CASE WHEN samples>=32 THEN 1 END) AS ready,
+                coalesce(sum(samples),0) AS samples FROM (SELECT min(samples) AS samples FROM behavior_motion_models
+                WHERE expires>? GROUP BY site_key,challenge_mode)`).get(Math.floor(Date.now()/1000));
             const backgrounds = db.prepare('SELECT id,created FROM backgrounds ORDER BY id DESC').all();
             Object.assign(settings, db.prepare('SELECT chunk_count,self_defending,string_calls FROM chunk_build_settings WHERE id=1').get());
-            return json(res, 200, {settings, behavior, learning, ...generationStatus(), backgrounds});
+            return json(res, 200, {settings, behavior, learning, trajectoryLearning, ...generationStatus(), backgrounds});
         }
         if (req.method === 'POST' && path === '/settings') {
             if (saveSettings(parse(await body(req, 8192)))) startRotation();

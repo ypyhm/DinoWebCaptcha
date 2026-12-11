@@ -43,7 +43,7 @@ public final class Server {
     private static final HexFormat HEX = HexFormat.of();
     private static final Set<String> STAGES = Set.of("/api/init", "/api/puzzle", "/api/verify", "/api/token");
     private final Path root = Path.of(env("DINO_ROOT", ".")).toAbsolutePath().normalize();
-    private final String behaviorRisk, behaviorRecord, behaviorBurst, behaviorClaim, behaviorLearn;
+    private final String behaviorRisk, behaviorRecord, behaviorBurst, behaviorClaim, behaviorLearn, behaviorMotionLearn;
     private final Path database = Path.of(env("DINO_DB", root.resolve("var/java.sqlite").toString())).toAbsolutePath();
     private final String secret = env("DINO_SECRET", "");
     private final Protocol protocol;
@@ -72,6 +72,7 @@ public final class Server {
         behaviorBurst = Files.readString(root.resolve("shared/behavior-burst.sql"));
         behaviorClaim = Files.readString(root.resolve("shared/behavior-claim.sql"));
         behaviorLearn = Files.readString(root.resolve("shared/behavior-learn.sql"));
+        behaviorMotionLearn = Files.readString(root.resolve("shared/behavior-motion-learn.sql"));
         behaviorRecord = Files.readString(root.resolve("shared/behavior-record.sql"));
         String schema = Files.readString(root.resolve("shared/schema.sql"));
         try (var connection = connect(); var statement = connection.createStatement()) {
@@ -492,6 +493,7 @@ public final class Server {
     private boolean weighBehavior(Connection db, Envelope envelope, String mode, long now, String ip, ChallengeGate gate) throws SQLException {
         var signals = envelope.data.get("behavior");
         int assessed, score, penalty, retry, fast, train;
+        String motionSample;
         try (var query = prepare(db, behaviorRisk, envelope.id, JSON.toJson(signals),
                 digest(secret + "|reputation|source|" + ip), now, mode); var row = query.executeQuery()) {
             if (!row.next()) return false;
@@ -501,6 +503,7 @@ public final class Server {
             retry = row.getInt(4);
             fast = row.getInt(5);
             train = row.getInt(6);
+            motionSample = row.getString(7);
         }
         if (fast > 0) exec(db, behaviorBurst, gate.device, (now / 20 + 1) * 20);
         if (assessed > 0) exec(db, behaviorRecord, now / 86400, score > 0 ? 1 : 0, retry);
@@ -510,6 +513,7 @@ public final class Server {
             String input = text(sample, "input");
             if (exec(db, behaviorClaim, envelope.id, mode, input, now) > 0) {
                 exec(db, behaviorLearn, envelope.id, mode, input, sample.get("elapsed").getAsInt(), sample.get("first_ms").getAsInt(), now);
+                if (!motionSample.equals("{}")) exec(db, behaviorMotionLearn, envelope.id, mode, motionSample, now);
             }
         }
         return retry == 1;
@@ -654,7 +658,7 @@ public final class Server {
                 int stageLimit = stage.equals("init") ? (risk.maximum + 1) / 2 : 24;
                 limit(db, stage + "|" + risk.ip, now, Math.min(risk.maximum, stageLimit), 1);
             }
-            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
+            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims","behavior_motion_models")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
             var request = protect(db, stage, body, now, exchange.getRequestHeaders().getFirst("Authorization"));
             try {
                 if (!stage.equals("token")) {

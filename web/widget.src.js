@@ -63,33 +63,86 @@
     };
     const instructions = { slider: '拖动滑条对齐缺口', 'slider-v2': '沿弧线拖动滑块对齐缺口', curve: '分别调整两条滑杆，使虚线与深色实线重合', text: '按顺序点击', icon: '按顺序点击图标' };
     const widgetCss = `
-        [data-dino-oss]{--accent:#17674f;--ink:#354f42;--edge:#c6d9ce;--surface:#fff;--track:#edf4f0;
-            position:relative;display:grid;box-sizing:border-box;width:min(340px,100%);padding:0 0 17px;border:1px solid var(--edge);
-            border-radius:6px;background:var(--surface);color:var(--ink);box-shadow:0 2px 6px #204a3514;
-            font:14px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;user-select:none}
-        [data-dino-oss][data-dino-theme="dark"]{--accent:#a8ddd1;--ink:#e0edeb;--edge:#435d61;--surface:#182b32;--track:#2a4045;color-scheme:dark}
-        [data-dino-oss][data-dino-theme="glass"]{--surface:#ffffffd9;background:var(--surface);backdrop-filter:blur(12px)}
-        [data-dino-oss][data-dino-state="open"]{padding:16px 19px 25px;box-shadow:0 12px 28px #17402c24}
-        [data-dino-oss] :focus-visible{outline:2px solid #3c9277;outline-offset:2px}
-        [data-dino-oss] p{margin:0;color:var(--ink);text-align:center;font-size:12px;font-weight:600}
-        [data-dino-oss] [data-dino-part="content"]{display:grid;gap:8px;min-width:0}
-        [data-dino-oss] canvas{display:block;width:100%;height:auto;border-radius:5px;cursor:crosshair}
-        [data-dino-oss] img{display:block;max-width:100%;height:34px;max-inline-size:100%;object-fit:contain;margin-inline:auto;border-radius:4px}
-        [data-dino-oss] input[type="range"]{width:100%;margin:0;accent-color:var(--accent);cursor:pointer}
-        [data-dino-oss] button{appearance:none;min-width:0;min-height:28px;border:1px solid var(--edge);border-radius:4px;
-            padding:4px 9px;background:var(--surface);color:var(--accent);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;cursor:pointer}
-        [data-dino-oss] button:hover:not(:disabled){background:var(--track)}
-        [data-dino-oss] button:disabled{opacity:.55;cursor:default}
-        [data-dino-oss] [data-dino-part="trigger"]{width:100%;height:34px;border:0;font-size:14px;font-weight:600}
-        [data-dino-oss] [data-dino-part="trigger"]::before{content:"";display:inline-block;box-sizing:border-box;width:15px;height:15px;margin-right:8px;vertical-align:-2px;border:1px solid currentColor;border-radius:3px}
-        [data-dino-oss][data-dino-state="success"] [data-dino-part="trigger"]::before{content:"✓";line-height:13px}
-        [data-dino-oss] [data-dino-part="actions"]{display:flex;align-items:center;gap:8px}
-        [data-dino-oss] [data-dino-part="submit"]{margin-left:auto;background:var(--accent);color:var(--surface);border-color:transparent}
-        [data-dino-oss] [data-dino-part="submit"]:hover:not(:disabled){background:var(--accent);filter:brightness(.9)}
-        [data-dino-oss] [data-dino-part="brand"]{position:absolute;right:8px;bottom:4px;color:var(--accent);font-size:10px;font-weight:650;
+        [data-dino-oss]{--accent:#17674f;--ink:#4c6257;--edge:#c6d9ce;--surface:#fff;--bar:#f4f9f6;
+            --tint:#f1f6f3;--track:#fff;--track-edge:#c8def2;--thumb:#fff;
+            position:relative;box-sizing:border-box;width:min(340px,100%);min-height:46px;border:1px solid var(--edge);
+            border-radius:6px;background:var(--surface);color:var(--ink);box-shadow:0 2px 6px rgba(32,74,53,.08);
+            overflow:hidden;font:14px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;user-select:none}
+        [data-dino-oss][data-dino-state="closed"]:hover{border-color:var(--accent)}
+        [data-dino-oss][data-dino-state="success"]{--edge:#218263;--bar:transparent;--accent:#218263}
+        [data-dino-oss][data-dino-theme="dark"]{--accent:#9cc3f5;--ink:#cfebe3;--edge:#33507e;--surface:#1b2940;
+            --bar:#182326;--tint:#243239;--track:#223350;--track-edge:#46688b;--thumb:#31517f;
+            color-scheme:dark;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+        [data-dino-oss][data-dino-theme="dark"][data-dino-state="success"]{--edge:#218263;--accent:#218263}
+        [data-dino-oss][data-dino-theme="glass"]{--surface:rgba(255,255,255,.38);--bar:transparent;
+            --edge:rgba(255,255,255,.75);--thumb:rgba(255,255,255,.55);backdrop-filter:blur(16px) saturate(1.6)}
+        @supports not (backdrop-filter:blur(1px)){[data-dino-oss][data-dino-theme="glass"]{--surface:rgba(255,255,255,.95);--thumb:#fff}}
+        [data-dino-oss][data-dino-state="open"]{box-shadow:0 12px 28px rgba(23,64,44,.14)}
+        [data-dino-oss][data-dino-theme="dark"][data-dino-state="open"]{box-shadow:0 6px 20px rgba(0,0,0,.5)}
+        [data-dino-oss][data-dino-state="open"][data-dino-mode="slider"]{--accent:#2460a6}
+        [data-dino-oss][data-dino-state="open"][data-dino-mode="curve"]{--accent:#126d72;--tint:#e9f6f4}
+        [data-dino-oss][data-dino-state="open"][data-dino-mode="text"]{--accent:#8c4c16;--tint:#fff4e6}
+        [data-dino-oss][data-dino-state="open"][data-dino-mode="icon"]{--accent:#9a3c67;--tint:#fbeef5}
+        [data-dino-oss][data-dino-theme="dark"][data-dino-state="open"]{--tint:#243239}
+        [data-dino-oss] :focus-visible{outline:2px solid #3c9277;outline-offset:-3px}
+        [data-dino-oss] p{margin:0;color:var(--ink);font-size:12px;font-weight:600;line-height:16px}
+        [data-dino-oss] [data-dino-part="content"]{min-width:0}
+        [data-dino-oss][data-dino-state="open"] [data-dino-part="content"]{box-sizing:border-box;min-height:310px;padding:14px 18px 44px}
+        [data-dino-oss][data-dino-state="open"] [data-dino-frame="slider"],
+        [data-dino-oss][data-dino-state="open"] [data-dino-frame="slider-v2"]{min-height:310px}
+        [data-dino-oss][data-dino-state="open"] [data-dino-frame="text"]{min-height:340px}
+        [data-dino-oss][data-dino-state="open"] [data-dino-frame="icon"]{min-height:328px}
+        [data-dino-oss] [data-dino-part="board"]{display:block;box-sizing:border-box;width:min(300px,100%);height:auto;
+            margin:6px auto 0;border:1px solid #ccd7ce;border-radius:4px;background:#eee}
+        [data-dino-oss] :is([data-dino-frame="text"],[data-dino-frame="icon"]) canvas{cursor:crosshair}
+        [data-dino-oss] [data-slot="hint"]{display:flex;align-items:center;gap:5px;min-height:32px;padding:4px 7px;
+            margin:4px 0 6px;border-radius:4px;background:var(--tint)}
+        [data-dino-oss] [data-slot="hint"] img{max-width:min(164px,60%);height:28px;object-fit:contain;border-radius:4px}
+        [data-dino-oss] [data-slot="drag"]{position:relative;display:grid;place-items:center;box-sizing:border-box;
+            width:min(300px,100%);height:40px;margin:8px auto 0;overflow:hidden;border:1px solid var(--track-edge);border-radius:4px;background:var(--track)}
+        [data-dino-oss] [data-slot="drag"] span{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;
+            color:var(--ink);font-size:13px}
+        [data-dino-oss] input[type="range"]{appearance:none;position:relative;box-sizing:border-box;width:100%;height:100%;
+            min-height:0;margin:0;padding:0;border:0;border-radius:0;background:transparent;cursor:pointer;touch-action:none}
+        [data-dino-oss] input[type="range"]::-webkit-slider-thumb{appearance:none;width:40px;height:40px;border:0;border-radius:4px;
+            background:var(--thumb) center/20px no-repeat var(--arrow);box-shadow:0 2px 4px rgba(0,0,0,.1)}
+        [data-dino-oss] input[type="range"]::-moz-range-thumb{width:40px;height:40px;border:0;border-radius:4px;
+            background:var(--thumb) center/20px no-repeat var(--arrow);box-shadow:0 2px 4px rgba(0,0,0,.1)}
+        [data-dino-oss] [data-slot="drag"]{--arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 12h15m-6-6 6 6-6 6' fill='none' stroke='%232460a6' stroke-width='1.6'/%3E%3C/svg%3E")}
+        [data-dino-oss] [data-dino-frame="curve"] [data-dino-part="board"]{outline:4px solid var(--tint);outline-offset:0}
+        [data-dino-oss] button{appearance:none;box-sizing:border-box;padding:0;border:1px solid #ddd;border-radius:4px;
+            background:var(--surface);color:inherit;font:inherit;cursor:pointer}
+        [data-dino-oss] button:disabled{cursor:default}
+        [data-dino-oss] [data-dino-part="trigger"]{display:flex;align-items:center;justify-content:center;gap:7px;
+            width:100%;height:44px;border:0;background:var(--bar);color:var(--accent);font-size:14px;font-weight:600}
+        [data-dino-oss][data-dino-choice] [data-dino-part="trigger"]{justify-content:flex-start;padding:0 15px;gap:9px}
+        [data-dino-oss][data-dino-choice][data-dino-state="closed"] [data-dino-part="trigger"]::before{content:"";display:block;
+            box-sizing:border-box;width:16px;height:16px;border:1.5px solid currentColor;border-radius:2px;margin:0 2px}
+        [data-dino-oss] [data-dino-part="trigger"] svg{width:18px;height:18px;flex:none}
+        [data-dino-oss] [data-dino-part="loading"]{display:grid;place-content:center;justify-items:center;gap:12px;min-height:244px}
+        [data-dino-oss] [data-dino-part="loading"]::before{content:"";width:42px;height:42px;
+            border:4px solid #514b82;border-right-color:transparent;border-radius:50%;animation:dino-rotation .8s linear infinite}
+        @keyframes dino-rotation{to{transform:rotate(360deg)}}
+        [data-dino-oss] [data-dino-part="actions"]{position:absolute;bottom:10px;left:18px;right:18px;
+            display:flex;align-items:center;gap:10px}
+        [data-dino-oss] [data-dino-part="actions"] button:not([data-dino-part="submit"]){display:grid;place-items:center;width:26px;height:26px;color:#666}
+        [data-dino-oss] [data-dino-part="actions"] svg{width:14px;height:14px}
+        [data-dino-oss] [data-dino-part="actions"] button:hover:not(:disabled){background:#edf4ef}
+        [data-dino-oss][data-dino-theme="dark"] [data-dino-part="actions"] button:not([data-dino-part="submit"]){
+            background:#223350;border-color:#33507e;color:#9fb6d6}
+        [data-dino-oss] [data-dino-part="submit"]{margin-left:auto;min-height:28px;padding:0 14px;background:#e5ece7;color:#51695c;font-size:12px;font-weight:600;border:0}
+        [data-dino-oss] [data-dino-part="submit"]:not(:disabled){background:var(--accent);color:#fff}
+        [data-dino-oss] :is([data-dino-frame="slider"],[data-dino-frame="slider-v2"]) [data-dino-part="submit"]:not(:focus-visible){
+            position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%)}
+        [data-dino-oss] [data-dino-result]{position:absolute;z-index:2;inset:auto 0 0;padding:7px 40px 7px 8px;
+            text-align:center;background:#eef5fc;color:#244d76;font-size:13px;line-height:18px}
+        [data-dino-oss] [data-dino-result="fail"]{inset:14px 18px auto;padding:7px 8px;border-radius:4px;background:#ffebec;color:#9c2838}
+        [data-dino-oss] [data-dino-part="brand"]{position:absolute;z-index:1;right:8px;bottom:4px;color:var(--ink);font-size:10px;
             letter-spacing:.07em;line-height:1;text-decoration:none}
+        [data-dino-oss][data-dino-state="open"] [data-dino-part="brand"]{bottom:3px}
         [data-dino-oss] [data-dino-part="brand"]:hover{text-decoration:underline}
-        @media(max-width:360px){[data-dino-oss][data-dino-state="open"]{padding-inline:10px}}
+        @media(max-width:380px){[data-dino-oss][data-dino-state="open"] [data-dino-part="content"]{padding-inline:10px}}
+        @media(prefers-reduced-motion:reduce){[data-dino-oss] [data-dino-part="loading"]::before{animation:none}}
     `;
 
     runtime.parts.widget = {methods: {
@@ -330,11 +383,12 @@
             };
         },
 
-        async __MN_render__(board, container, signal, behavior) {
+        async __MN_render__(board, container, signal, behavior, canSubmit) {
             const canvas = document.createElement('canvas');
             canvas.width = 300;
             canvas.height = 150;
             canvas.setAttribute('aria-label', '验证码题图');
+            canvas.setAttribute('data-dino-part', 'board');
             const context = canvas.getContext('2d');
             const background = new Image();
             background.src = 'data:image/png;base64,' + board.image;
@@ -349,26 +403,50 @@
             signal.throwIfAborted();
             const finishedPiece = piece ? this.__MN_finishPuzzlePiece__(piece) : null;
             context.imageSmoothingQuality = 'high';
+            const hintLine = hint ? document.createElement('div') : null;
+            if (hintLine) {
+                hintLine.setAttribute('data-slot', 'hint');
+                const label = document.createElement('p');
+                label.textContent = '请按顺序点击：';
+                hintLine.append(label, hint);
+                container.append(hintLine);
+            }
             container.append(canvas);
-            if (hint) container.append(hint);
             behavior.ready();
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
                 const targetCount = board.target_count;
                 context.drawImage(background, 0, 0);
                 behavior.bind(canvas, 'click', event => {
-                    if (clicks.length === targetCount) return false;
                     const rect = canvas.getBoundingClientRect();
-                    const x = Math.min(299, Math.floor((event.clientX - rect.left) * 300 / rect.width));
-                    const y = Math.min(149, Math.floor((event.clientY - rect.top) * 150 / rect.height));
-                    clicks.push({x, y});
-                    context.fillStyle = '#bd1435';
-                    context.font = 'bold 16px sans-serif';
-                    context.fillText(String(clicks.length), x, y);
+                    const x = Math.max(0, Math.min(299, Math.floor((event.clientX - rect.left) * 300 / rect.width)));
+                    const y = Math.max(0, Math.min(149, Math.floor((event.clientY - rect.top) * 150 / rect.height)));
+                    const mark = clicks.findIndex(point => Math.hypot(x - point.x, y - point.y) <= 9);
+                    if (mark >= 0) clicks.splice(mark, 1);
+                    else if (clicks.length === targetCount) return false;
+                    else clicks.push({x, y});
+                    context.drawImage(background, 0, 0);
+                    for (const [index, point] of clicks.entries()) {
+                        context.beginPath();
+                        context.arc(point.x, point.y, 9, 0, 2 * Math.PI);
+                        context.fillStyle = 'rgba(26,115,217,.88)';
+                        context.fill();
+                        context.fillStyle = '#fff';
+                        context.font = '12px sans-serif';
+                        context.textAlign = 'center';
+                        context.textBaseline = 'middle';
+                        context.fillText(String(index + 1), point.x, point.y);
+                    }
+                    canSubmit(clicks.length === targetCount);
                 });
                 return () => clicks.length === targetCount ? clicks : null;
             }
             const slider = (label, maximum) => {
+                const track = document.createElement('div');
+                track.setAttribute('data-slot', 'drag');
+                track.setAttribute('data-dino-part', 'track');
+                const hint = document.createElement('span');
+                hint.textContent = label;
                 const input = document.createElement('input');
                 input.type = 'range';
                 input.setAttribute('aria-label', label);
@@ -376,9 +454,12 @@
                 input.max = String(maximum);
                 input.step = '.25';
                 input.value = '0';
+                track.append(hint, input);
+                container.append(track);
                 return input;
             };
-            const input = slider(piece ? instructions[board.mode] : '左侧曲线高度', piece ? 300 - board.size : 52);
+            const input = slider(piece ? (board.mode === 'slider-v2' ? '拖动滑块，沿弧线对齐缺口' : '拖动滑块完成验证') : '左侧曲线高度',
+                piece ? 300 - board.size : 52);
             const second = piece ? null : slider('右侧曲线深度', 52);
             function draw() {
                 context.drawImage(background, 0, 0);
@@ -419,16 +500,13 @@
                 }
             }
             behavior.bind(input, 'input', draw);
-            container.append(input);
-            if (second) {
-                behavior.bind(second, 'input', draw);
-                container.append(second);
-            }
+            if (second) behavior.bind(second, 'input', draw);
             draw();
             return () => second ? [Number(input.value), Number(second.value)] : Number(input.value);
         },
 
-        __MN_mount__(target, {siteKey, purpose = 'verify', binding, base = defaultBase, theme = 'light', onSuccess = () => {}} = {}) {
+        __MN_mount__(target, {siteKey, purpose = 'verify', binding, base = defaultBase, theme = 'light', mode = 'auto',
+            onSuccess = () => {}, onClose = () => {}} = {}) {
             const methods = this;
             if (typeof siteKey !== 'string' || !siteKey) throw new Error('请设置已登记的 siteKey');
             const url = new URL(base, document.baseURI);
@@ -452,10 +530,25 @@
             panel.append(style, content, brand);
             const status = document.createElement('p');
             status.setAttribute('role', 'status');
+            status.setAttribute('data-dino-part', 'status');
+            const shield = '<path d="M12 2.5l7.5 2.8v6.2c0 4.6-3.2 7.9-7.5 10.3C7.7 19.4 4.5 16.1 4.5 11.5V5.3L12 2.5z"/>';
+            function icon(path) {
+                const node = document.createElement('span');
+                node.setAttribute('aria-hidden', 'true');
+                node.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + path + '</svg>';
+                return node;
+            }
             let controller;
             function showBar(passed = false) {
                 panel.setAttribute('data-dino-state', passed ? 'success' : 'closed');
-                const button = methods.__MN_button__(passed ? '验证成功' : '点击完成安全验证', start);
+                panel.setAttribute('data-dino-mode', mode);
+                content.setAttribute('data-dino-frame', '');
+                if (mode === 'auto') panel.setAttribute('data-dino-choice', '');
+                const button = methods.__MN_button__('', start);
+                const label = document.createElement('span');
+                label.textContent = passed ? '验证成功' : '点击完成安全验证';
+                if (passed || mode !== 'auto') button.append(icon(passed ? shield + '<path d="m8 12 3 3 5-6"/>' : shield));
+                button.append(label);
                 button.setAttribute('data-dino-part', 'trigger');
                 if (passed) button.disabled = true;
                 content.replaceChildren(button);
@@ -463,11 +556,22 @@
             function close() {
                 controller?.abort();
                 showBar();
+                onClose();
             }
             function actions(submit) {
                 const row = document.createElement('div');
                 row.setAttribute('data-dino-part', 'actions');
-                row.append(methods.__MN_button__('换题', start), methods.__MN_button__('关闭', close));
+                const configs = [
+                    ['更换验证题目', start, '<path d="M20 11.5a8 8 0 1 0-2.3 6.1M20 5v6h-6"/>'],
+                    ['关闭验证', close, '<path d="m6 6 12 12M18 6 6 18"/>'],
+                ];
+                for (const [label, handler, path] of configs) {
+                    const button = methods.__MN_button__('', handler);
+                    button.setAttribute('aria-label', label);
+                    button.title = label;
+                    button.append(icon(path));
+                    row.append(button);
+                }
                 if (submit) row.append(submit);
                 return row;
             }
@@ -476,10 +580,15 @@
                 controller = new AbortController();
                 const {signal} = controller;
                 panel.setAttribute('data-dino-state', 'open');
+                content.setAttribute('data-dino-frame', '');
                 content.replaceChildren(status);
+                status.setAttribute('data-dino-part', 'loading');
+                status.removeAttribute('data-dino-result');
                 status.textContent = '正在加载题面…';
-                function error(message) {
+                function error(message, showResult = false) {
                     if (signal.aborted) return;
+                    status.setAttribute('data-dino-part', 'status');
+                    if (showResult) status.setAttribute('data-dino-result', 'fail');
                     status.textContent = message;
                     content.replaceChildren(status, actions());
                 }
@@ -493,8 +602,12 @@
                     const nonce = await solveHashwx(url, init, signal);
                     const board = await methods.__MN_post__(url, 'puzzle', {mark: init.mark, nonce}, signal, session);
                     if (signal.aborted) return;
+                    panel.setAttribute('data-dino-mode', board.mode);
+                    content.setAttribute('data-dino-frame', board.mode);
+                    status.setAttribute('data-dino-part', 'status');
                     const behavior = methods.__MN_behavior__(board.behavior_enabled === true);
                     async function submit(answer) {
+                        status.setAttribute('data-dino-result', 'loading');
                         status.textContent = '正在验证…';
                         try {
                             const {token} = await methods.__MN_post__(url, 'verify',
@@ -502,18 +615,35 @@
                             if (signal.aborted) return;
                             showBar(true);
                             onSuccess(token);
-                        } catch (err) { error(err.message); }
+                        } catch (err) { error(err.message, true); }
                     }
-                    const answer = await methods.__MN_render__(board, content, signal, behavior);
-                    status.textContent = instructions[board.mode];
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();
-                        if (value === null) return;
+                        if (value === null || send.disabled) return;
                         send.disabled = true;
                         submit(value);
                     });
                     send.setAttribute('data-dino-part', 'submit');
+                    send.disabled = board.mode === 'text' || board.mode === 'icon';
+                    const answer = await methods.__MN_render__(board, content, signal, behavior, ready => { send.disabled = !ready; });
+                    status.textContent = instructions[board.mode];
                     content.append(actions(send));
+                    if (board.mode === 'slider' || board.mode === 'slider-v2') {
+                        const input = content.querySelector('input[type="range"]');
+                        let valueAtPress = null;
+                        input.addEventListener('pointerdown', () => { valueAtPress = input.value; });
+                        input.addEventListener('pointercancel', () => { valueAtPress = null; });
+                        input.addEventListener('pointerup', () => {
+                            if (valueAtPress !== null && valueAtPress !== input.value) send.click();
+                            valueAtPress = null;
+                        });
+                        input.addEventListener('keydown', event => {
+                            if (event.key === 'Enter') {
+                                event.preventDefault();
+                                send.click();
+                            }
+                        });
+                    }
                 } catch (err) { error(err.message); }
             }
             showBar();

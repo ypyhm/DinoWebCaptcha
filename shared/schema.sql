@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS behavior_training_claims (
   device TEXT NOT NULL, source TEXT NOT NULL, expires INTEGER NOT NULL,
   PRIMARY KEY(site_key,challenge_mode,input,device)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS behavior_motion_models (
+  site_key TEXT NOT NULL, challenge_mode TEXT NOT NULL, metric TEXT NOT NULL,
+  samples INTEGER NOT NULL CHECK(samples BETWEEN 1 AND 1000000),
+  center REAL NOT NULL, deviation REAL NOT NULL, expires INTEGER NOT NULL,
+  PRIMARY KEY(site_key,challenge_mode,metric)
+) STRICT;
+CREATE INDEX IF NOT EXISTS behavior_motion_expiry ON behavior_motion_models(expires);
 CREATE INDEX IF NOT EXISTS behavior_training_expiry ON behavior_training_claims(expires);
 CREATE INDEX IF NOT EXISTS behavior_training_source ON behavior_training_claims(site_key,challenge_mode,input,source,expires);
 CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);

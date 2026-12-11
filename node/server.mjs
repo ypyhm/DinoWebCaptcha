@@ -229,6 +229,7 @@ const behaviorRecord = readFileSync(new URL('../shared/behavior-record.sql', imp
 
 const behaviorClaim = readFileSync(new URL('../shared/behavior-claim.sql', import.meta.url), 'utf8');
 const behaviorLearn = readFileSync(new URL('../shared/behavior-learn.sql', import.meta.url), 'utf8');
+const behaviorMotionLearn = readFileSync(new URL('../shared/behavior-motion-learn.sql', import.meta.url), 'utf8');
 
 function weighBehavior(data, id, mode, now, ip, gate) {
     const source = sha(secret + '|reputation|source|' + ip.address).toString('hex');
@@ -238,6 +239,7 @@ function weighBehavior(data, id, mode, now, ip, gate) {
     if (result.penalty) recordReputation(gate, result.penalty, now);
     if (result.train && run(behaviorClaim, id, mode, data.input, now).changes) {
         run(behaviorLearn, id, mode, data.input, data.elapsed, data.first_ms, now);
+        if (result.motion_sample !== '{}') run(behaviorMotionLearn, id, mode, result.motion_sample, now);
     }
     return result.retry === 1;
 }
@@ -381,7 +383,7 @@ const server = createServer(async (request, response) => {
             const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
             consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
         }
-        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims','behavior_motion_models']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
         if (ip) {

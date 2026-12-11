@@ -58,10 +58,15 @@ async function verify() {
         db.prepare('INSERT INTO behavior_models VALUES(?,?,?,?,?,?,?,?,?)')
             .run('account', 'text', 'touch', 2, 6500, 1800, 1900, 500, Math.floor(Date.now()/1000));
         assert.deepEqual((await (await call('/settings', 'GET')).json()).learning, {cohorts: 2, ready: 1, samples: 34});
+        db.prepare('INSERT INTO behavior_motion_models VALUES(?,?,?,?,?,?,?)')
+            .run('checkout', 'slider', 'pause_ratio', 32, 0.1, 0.08, Math.floor(Date.now()/1000) + 60);
+        assert.deepEqual((await (await call('/settings', 'GET')).json()).trajectoryLearning, {cohorts: 1, ready: 1, samples: 32});
         const exported = await call('/model/export');
         assert.match(exported.headers.get('content-disposition'), /\.modal"/);
         const model = await exported.json();
         assert.equal(model.format, 'dinowebcaptcha.behavior-model');
+        assert.equal(model.version, 2);
+        assert.deepEqual(model.trajectoryCohorts.map(row => [row.metric, row.samples, row.center]), [['pause_ratio', 32, 0.1]]);
         assert.equal(model.cohorts.length, 2);
         assert.ok(model.cohorts.every(cohort => !('source' in cohort) && !('device' in cohort)));
         assert.equal((await call('/settings', 'POST', JSON.stringify({demo_enabled: 1}))).status, 400);

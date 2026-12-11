@@ -284,6 +284,7 @@ BEHAVIOR_RECORD = (ROOT / "shared/behavior-record.sql").read_text("utf-8")
 
 BEHAVIOR_CLAIM = (ROOT / "shared/behavior-claim.sql").read_text("utf-8")
 BEHAVIOR_LEARN = (ROOT / "shared/behavior-learn.sql").read_text("utf-8")
+BEHAVIOR_MOTION_LEARN = (ROOT / "shared/behavior-motion-learn.sql").read_text("utf-8")
 
 
 def weigh_behavior(db, signals, challenge_id, mode, now, address, gate):
@@ -297,6 +298,8 @@ def weigh_behavior(db, signals, challenge_id, mode, now, address, gate):
         record_reputation(db, gate, result["penalty"], now)
     if result["train"] and db.execute(BEHAVIOR_CLAIM, (challenge_id, mode, signals["input"], now)).rowcount:
         db.execute(BEHAVIOR_LEARN, (challenge_id, mode, signals["input"], signals["elapsed"], signals["first_ms"], now))
+        if result["motion_sample"] != "{}":
+            db.execute(BEHAVIOR_MOTION_LEARN, (challenge_id, mode, result["motion_sample"], now))
     return bool(result["retry"])
 
 
@@ -461,7 +464,7 @@ def process(environ):
             consume_limit(db, "ip|" + risk[0], now, risk[1])
             stage_limit = (risk[1] + 1) // 2 if path == "/api/init" else 24
             consume_limit(db, path[5:] + "|" + risk[0], now, min(risk[1], stage_limit))
-        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims"):
+        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims","behavior_motion_models"):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
         challenge_id, clear, wrap, transport_key = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:

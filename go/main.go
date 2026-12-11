@@ -45,11 +45,11 @@ type protocol struct {
 }
 
 type server struct {
-	root, database, secret                      string
-	behaviorRisk, behaviorRecord, behaviorBurst string
-	behaviorClaim, behaviorLearn                string
-	config                                      protocol
-	db                                          *sql.DB
+	root, database, secret                            string
+	behaviorRisk, behaviorRecord, behaviorBurst       string
+	behaviorClaim, behaviorLearn, behaviorMotionLearn string
+	config                                            protocol
+	db                                                *sql.DB
 }
 
 type apiError struct {
@@ -92,7 +92,7 @@ func openServer() (*server, error) {
 	if err = readJSON(filepath.Join(root, "shared/protocol.json"), &s.config); err != nil {
 		return nil, err
 	}
-	for name, sql := range map[string]*string{"behavior-risk.sql": &s.behaviorRisk, "behavior-record.sql": &s.behaviorRecord, "behavior-burst.sql": &s.behaviorBurst, "behavior-claim.sql": &s.behaviorClaim, "behavior-learn.sql": &s.behaviorLearn} {
+	for name, sql := range map[string]*string{"behavior-risk.sql": &s.behaviorRisk, "behavior-record.sql": &s.behaviorRecord, "behavior-burst.sql": &s.behaviorBurst, "behavior-claim.sql": &s.behaviorClaim, "behavior-learn.sql": &s.behaviorLearn, "behavior-motion-learn.sql": &s.behaviorMotionLearn} {
 		source, err := os.ReadFile(filepath.Join(root, "shared", name))
 		if err != nil {
 			return nil, err
@@ -790,8 +790,9 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 
 func (s *server) weighBehavior(ctx context.Context, tx *sql.Tx, signals json.RawMessage, id, mode, ip string, now int64, gate challengeGate) (bool, error) {
 	var assessed, score, penalty, retry, fast, train int
+	var motionSample string
 	source := digest(s.secret + "|reputation|source|" + ip)
-	err := tx.QueryRowContext(ctx, s.behaviorRisk, id, string(signals), source, now, mode).Scan(&assessed, &score, &penalty, &retry, &fast, &train)
+	err := tx.QueryRowContext(ctx, s.behaviorRisk, id, string(signals), source, now, mode).Scan(&assessed, &score, &penalty, &retry, &fast, &train, &motionSample)
 	if err != nil {
 		return false, err
 	}
@@ -830,6 +831,11 @@ func (s *server) weighBehavior(ctx context.Context, tx *sql.Tx, signals json.Raw
 		if n > 0 {
 			if _, err := tx.ExecContext(ctx, s.behaviorLearn, id, mode, sample.Input, sample.Elapsed, sample.First, now); err != nil {
 				return false, err
+			}
+			if motionSample != "{}" {
+				if _, err := tx.ExecContext(ctx, s.behaviorMotionLearn, id, mode, motionSample, now); err != nil {
+					return false, err
+				}
 			}
 		}
 	}
@@ -948,7 +954,7 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 			return nil, err
 		}
 	}
-	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing", "behavior_bursts", "behavior_training_claims"} {
+	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing", "behavior_bursts", "behavior_training_claims", "behavior_motion_models"} {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires<=?", now); err != nil {
 			return nil, err
 		}

@@ -538,15 +538,22 @@ def verify_contract(base, db):
     assert behavior_attempt(2, contradictory, expected_status=403, moved=True) == ((1, 1, 1), 6)
     assert behavior_attempt(2, None, repeat=True) == ((1, 1, 0), 4)
     assert behavior_attempt(0, contradictory, moved=True) == (None, 0)
-    training_sample = natural | {"input": "mouse", "first_ms": 900, "elapsed": 3200, "min_gap": 110, "max_gap": 270}
+    stroke = [[34, 16, 1], [44, 43, 3], [36, 50, -2], [125, 7, 0], [31, 42, 1],
+              [34, 60, 0], [44, -12, 0], [29, 28, 1], [46, 24, 0], [32, 12, -2]]
+    training_sample = natural | {"input": "mouse", "first_ms": 900, "elapsed": 3200, "min_gap": 110,
+                                 "max_gap": 270, "stroke": stroke}
     assert behavior_attempt(1, training_sample, wall=4000) == ((1, 0, 0), 0)
     assert behavior_attempt(1, training_sample, wall=4000) == ((1, 0, 0), 0)
     with closing(sqlite3.connect(db)) as storage, storage:
         assert storage.execute("SELECT site_key,challenge_mode,input,samples,elapsed_center,first_center FROM behavior_models").fetchall() == [
             ("default", "slider", "mouse", 1, 3200.0, 900.0)
         ]
+        assert storage.execute("SELECT site_key,challenge_mode,metric,samples FROM behavior_motion_models ORDER BY metric").fetchall() == [
+            ("default", "slider", metric, 1) for metric in ("pause_ratio", "retrace_ratio", "speed_variation", "vertical_ratio")
+        ]
         storage.execute("UPDATE behavior_models SET samples=32,elapsed_deviation=200,first_deviation=80")
-    fast_relative = training_sample | {"first_ms": 100, "elapsed": 350}
+    fast_relative = {key: value for key, value in training_sample.items() if key != "stroke"}
+    fast_relative |= {"first_ms": 100, "elapsed": 350}
     assert behavior_attempt(2, fast_relative, wall=550) == ((1, 1, 0), 4)
 
 
@@ -571,7 +578,7 @@ def main():
             "php": [args.php, "-S", f"127.0.0.1:{port}", "-t", "php/public", "php/router.php"],
             "node": ["node", "node/server.mjs"],
             "python": [os.sys.executable, "python/server.py"],
-            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.3.0.jar"],
+            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.4.0.jar"],
             "go": [args.go_server],
         }
         with tempfile.TemporaryFile() as log:

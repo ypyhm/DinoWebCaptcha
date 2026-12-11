@@ -67,7 +67,9 @@ assert.ok(size <= targetBytes);
 
 async function verifyInitialization() {
     const element = () => ({
-        style: {}, setAttribute() {}, append(...children) { this.children = [...(this.children || []), ...children]; }, replaceChildren(...children) { this.children = children; },
+        style: {}, setAttribute() {}, removeAttribute() {},
+        append(...children) { this.children = [...(this.children || []), ...children]; },
+        replaceChildren(...children) { this.children = children; },
         getContext() { return null; }, addEventListener() {},
     });
     const root = {...element(), replaceChildren(child) { this.panel = child; }};

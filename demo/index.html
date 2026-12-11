@@ -1,41 +1,103 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>在线演示 · DinoCaptcha</title>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>在线演示 · Dino Captcha</title>
 <link rel="stylesheet" href="demo.css">
-<header class="top"><strong>DinoCaptcha</strong><nav aria-label="主导航"><a href="./">部署状态</a><a href="https://github.com/ypyhm/DinoWebCaptcha">GitHub</a></nav></header>
-<main class="wrap">
-    <h1>在线演示</h1>
-    <div class="card workbench">
-        <section class="config">
-            <h2>体验设置</h2>
-            <label for="mode">验证方式</label>
-            <select id="mode">
-                <option value="auto">智能验证</option>
-                <option value="slider">滑块拼图 V1</option>
-                <option value="slider-v2">弧形滑块 V2</option>
-                <option value="curve">曲线重合</option>
-                <option value="text">文字点选</option>
-                <option value="icon">图标点选</option>
-            </select>
-            <label for="theme">外观</label>
-            <select id="theme">
-                <option value="light">浅色</option>
-                <option value="dark">深色</option>
-                <option value="glass">毛玻璃</option>
-            </select>
-        </section>
-        <section class="stage">
-            <div class="sample">
-                <h2>安全验证</h2>
-                <div id="captcha"></div>
-                <p id="result" role="status"></p>
-                <button id="again" type="button" class="secondary">重新验证</button>
-            </div>
-        </section>
+</head>
+<body class="site page-demo">
+<a class="skip-link" href="#main-content">跳到在线体验</a>
+<header>
+    <div class="logo">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2.5l7.5 2.8v6.2c0 4.6-3.2 7.9-7.5 10.3C7.7 19.4 4.5 16.1 4.5 11.5V5.3L12 2.5z" fill="none" stroke="#28a745" stroke-width="2" stroke-linejoin="round"/></svg>
+        Dino Captcha
+    </div>
+    <nav aria-label="主导航">
+        <a href="./">部署状态</a>
+        <a href="demo.html" class="on" aria-current="page">演示</a>
+        <a href="https://github.com/ypyhm/DinoWebCaptcha/blob/main/docs/API.md">文档</a>
+        <a href="https://github.com/ypyhm/DinoWebCaptcha">GitHub</a>
+    </nav>
+</header>
+
+<main class="wrap" id="main-content">
+    <div class="page-intro"><span class="eyebrow">在线体验</span><h1>找到适合你的验证方式</h1><p>切换题型、打开方式与外观，在登录示例中体验完整的验证过程。</p></div>
+    <div class="card demo-workbench">
+        <div class="demo-config">
+        <h2>体验设置</h2>
+        <p class="tip">选择后会重新加载当前体验。</p>
+        <label for="mode-sel">验证方式</label>
+        <select id="mode-sel" style="width:100%">
+            <option value="slider">滑块拼图 V1</option>
+            <option value="slider-v2">弧形滑块 V2</option>
+            <option value="curve">曲线重合</option>
+
+            <option value="text">文字点选（按序点击）</option>
+            <option value="icon">图标点选（按序点击）</option>
+            <option value="auto">智能验证</option>
+        </select>
+        <label for="open-sel">打开方式</label>
+        <select id="open-sel" style="width:100%">
+            <option value="inline">内联（页面内验证条）</option>
+            <option value="popup">弹窗（点击登录弹出验证）</option>
+        </select>
+        <label for="theme-sel">外观</label>
+        <select id="theme-sel" style="width:100%">
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+            <option value="glass">毛玻璃</option>
+        </select>
+        <p class="tip" style="margin-top:24px">智能验证会结合请求频率、历史失败与环境信号选择题型。频繁体验时，验证强度可能随之调整。</p>
+        </div>
+        <div class="demo-stage"><div class="sample-form">
+        <p class="sample-label">登录场景示例 · 无需真实账号</p>
+        <h3>欢迎回来</h3>
+        <label for="sample-user">示例账号</label><input id="sample-user" type="text" placeholder="demo@example.com" autocomplete="off">
+        <label for="sample-password">示例密码</label><input id="sample-password" type="password" placeholder="输入任意演示密码" autocomplete="off">
+        <!-- 验证码容器：data-dino-captcha 表示组件就绪后自动挂载（弹窗方式下不挂载） -->
+        <div id="captcha-box" data-dino-captcha></div>
+        <div class="row">
+            <button id="login-btn" disabled>模拟登录</button>
+            <button class="ghost" id="again-btn">重新验证</button>
+        </div>
+        <div id="login-msg" role="status"></div>
+        <details style="margin-top:18px;font-size:12px;color:#6e7e70"><summary>查看接入状态</summary><div class="state">
+            <span>容器 <b id="st-container">-</b></span>
+            <span>通过 <b id="st-ispass" class="chip">false</b></span>
+            <span>重试 <b id="st-again">false</b></span>
+        </div></details>
+        </div></div>
+    </div>
+
+    <div class="card integration">
+        <div>
+        <h2>接入你的应用</h2>
+        <p class="tip">创建应用后，引入一个入口文件，即可在页面内或弹窗中使用验证。</p>
+        <details style="margin-top:16px;font-size:13px"><summary>接入说明</summary><div class="tip">每种演示方式绑定独立应用。引入 load.js 后，使用 DinoCaptcha.mount() 将组件挂到页面中。通过 onSuccess 获取令牌，再交给业务后端核验。</div></details>
+        <p class="tip" style="margin-top:18px">验证通过后，业务后端还需核验令牌。<a href="https://github.com/ypyhm/DinoWebCaptcha/blob/main/docs/API.md">查看完整文档 →</a></p>
+        </div>
+        <div class="code-block"><button type="button" class="copy-code ghost" id="copy-code">复制代码</button><pre id="example-code">&lt;script src="./load.js"&gt;&lt;/script&gt;
+&lt;div id="box"&gt;&lt;/div&gt;
+&lt;script&gt;
+DinoCaptcha.mount("#box", {
+    siteKey: "你的站点密钥",
+    purpose: "verify",
+    onSuccess(token) {
+        // 将 token 交给业务后端核验
+    }
+});
+&lt;/script&gt;</pre></div>
     </div>
 </main>
+
+<footer>
+    Dino Captcha · 自托管行为人机验证
+    <a href="./">部署状态</a><a href="https://github.com/ypyhm/DinoWebCaptcha/blob/main/docs/API.md">文档</a><a href="https://github.com/ypyhm/DinoWebCaptcha">GitHub</a>
+</footer>
+
+<dialog id="captcha-dialog" aria-label="安全验证"><div id="captcha-popup" data-dino-captcha></div></dialog>
 <script src="load.js" defer></script>
 <script src="demo.js" defer></script>
+</body>
 </html>

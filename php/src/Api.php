@@ -280,7 +280,7 @@ final class Api
 
     public function weighBehavior(mixed $signals, string $id, string $mode, array $gate): bool
     {
-        static $risk = null, $record = null, $burst = null, $claim = null, $learn = null;
+        static $risk = null, $record = null, $burst = null, $claim = null, $learn = null, $motionLearn = null;
         $risk ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-risk.sql');
         $record ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-record.sql');
         $burst ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-burst.sql');
@@ -295,6 +295,10 @@ final class Api
             if ($this->statement($claim, $id, $mode, $signals->input, $this->now)->rowCount()) {
                 $learn ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-learn.sql');
                 $this->statement($learn, $id, $mode, $signals->input, $signals->elapsed, $signals->first_ms, $this->now);
+                if ($result['motion_sample'] !== '{}') {
+                    $motionLearn ??= file_get_contents(dirname(__DIR__, 2) . '/shared/behavior-motion-learn.sql');
+                    $this->statement($motionLearn, $id, $mode, $result['motion_sample'], $this->now);
+                }
             }
         }
         return (int)$result['retry'] === 1;
@@ -367,7 +371,7 @@ final class Api
                 $stageLimit = $stage === 'init' ? intdiv($api->ipLimit + 1, 2) : 24;
                 $api->limit($stage . '|' . $api->ip, min($api->ipLimit, $stageLimit));
             }
-            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims'] as $table) {
+            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims','behavior_motion_models'] as $table) {
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
             [$id, $clear, $transportKey] = $api->open($stage, $input);
