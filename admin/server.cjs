@@ -1,6 +1,7 @@
 'use strict';
 
 const {putSite, rotateAppSecret} = require('../web/site-policy.cjs');
+const protocol = require('../shared/protocol.json');
 const {execFile} = require('node:child_process');
 const {createServer} = require('node:http');
 const {createHash, timingSafeEqual} = require('node:crypto');
@@ -26,7 +27,7 @@ tick.unref();
 const policy = {
     rotation_minutes: [5, 1440], lead_minutes: [0, 120], success_limit: [1, 100000],
     grace_minutes: [1, 120], ip_limit: [1, 10000], outside_limit: [1, 10000],
-    fingerprint_limit: [1, 10000], retired_weight: [0, 10], scatter: [0, 6], behavior_mode: [0, 2],
+    fingerprint_limit: [1, 10000], retired_weight: [0, 10], scatter: [0, 6], behavior_mode: [0, 2], demo_enabled: [0, 1],
     ipnet_enabled: [0, 1], ipnet_per_minute: [1, 20], sha256_compat: [0, 1], chunk_count: [0, 5], self_defending: [0, 1], string_calls: [0, 1],
 };
 const digest = text => createHash('sha256').update(text).digest();
@@ -52,7 +53,7 @@ function saveSettings(input) {
         }
         const combined = {...before, ...input};
         if (combined.lead_minutes >= combined.rotation_minutes) throw fail(400, '提前量要小于换代周期');
-        const otherSettings = ['ipnet_noncommercial', 'sha256_compat', 'behavior_mode', ...chunkKeys];
+        const otherSettings = ['ipnet_noncommercial', 'sha256_compat', 'behavior_mode', 'demo_enabled', ...chunkKeys];
         const keys = Object.keys(input).filter(key => !otherSettings.includes(key));
         if (keys.length) {
             const fields = keys.map(key => key + '=?');
@@ -61,6 +62,12 @@ function saveSettings(input) {
         if (input.ipnet_enabled === 0) db.exec('DELETE FROM ip_regions WHERE pending_ip IS NOT NULL');
         if (Object.hasOwn(input, 'sha256_compat')) db.prepare('UPDATE pow_compatibility SET sha256_compat=? WHERE id=1').run(input.sha256_compat);
         if (Object.hasOwn(input, 'behavior_mode')) db.prepare('UPDATE behavior_policy SET mode=? WHERE id=1').run(input.behavior_mode);
+        if (Object.hasOwn(input, 'demo_enabled')) {
+            if (input.demo_enabled && db.prepare('SELECT count(*) AS total FROM demo_sites').get().total !== protocol.modes.length + 1) {
+                throw fail(400, '请先注册演示应用');
+            }
+            db.prepare('UPDATE demo_settings SET enabled=? WHERE id=1').run(input.demo_enabled);
+        }
         const chunks = db.prepare('SELECT * FROM chunk_build_settings WHERE id=1').get();
         const nextChunks = chunkKeys.map(key => input[key] ?? chunks[key]);
         const chunkChanged = chunkKeys.some((key, index) => chunks[key] !== nextChunks[index]);
@@ -199,6 +206,14 @@ createServer(async (req, res) => {
     if (!timingSafeEqual(digest(req.headers.authorization ?? ''), digest('Bearer ' + secret))) return json(res, 401, {error: '管理密钥无效'});
     try {
         if (req.method === 'GET' && path === '/generation') return json(res, 200, generationStatus());
+        if (req.method === 'GET' && path === '/model/export') {
+            const exportedAt = new Date().toISOString();
+            const cohorts = db.prepare(`SELECT site_key, challenge_mode, input, samples, elapsed_center, elapsed_deviation,
+                first_center, first_deviation, updated FROM behavior_models ORDER BY site_key,challenge_mode,input`).all();
+            res.writeHead(200, {'Content-Type': 'application/octet-stream',
+                'Content-Disposition': 'attachment; filename="dino-behavior-' + exportedAt.slice(0,10) + '.modal"'});
+            return res.end(JSON.stringify({format: 'dinowebcaptcha.behavior-model', version: 1, exportedAt, cohorts}, null, 2) + '\n');
+        }
         if (req.method === 'GET' && path === '/sites') return json(res, 200, {sites: db.prepare(`
             SELECT captcha_sites.*, captcha_app_credentials.site_key IS NOT NULL AS has_secret
             FROM captcha_sites LEFT JOIN captcha_app_credentials USING (site_key) ORDER BY site_key`).all()});
@@ -214,6 +229,7 @@ createServer(async (req, res) => {
             const settings = db.prepare('SELECT * FROM configuration WHERE id=1').get();
             settings.sha256_compat = db.prepare('SELECT sha256_compat FROM pow_compatibility WHERE id=1').get().sha256_compat;
             settings.behavior_mode = db.prepare('SELECT mode FROM behavior_policy WHERE id=1').get().mode;
+            settings.demo_enabled = db.prepare('SELECT enabled FROM demo_settings WHERE id=1').get().enabled;
             const behavior = db.prepare(`SELECT coalesce(sum(assessed),0) AS assessed, coalesce(sum(elevated),0) AS elevated,
                 coalesce(sum(retried),0) AS retried FROM behavior_daily WHERE day>=?`).get(Math.floor(Date.now()/86400000)-6);
             const learning = db.prepare(`SELECT count(*) AS cohorts, count(CASE WHEN samples>=32 THEN 1 END) AS ready,

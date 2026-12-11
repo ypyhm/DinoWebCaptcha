@@ -2,6 +2,10 @@
 declare(strict_types=1);
 
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+if (in_array($path, ['/', '/demo.html', '/demo.css', '/demo.js', '/LICENSE'], true)) {
+    require __DIR__ . '/public/demo.php';
+    return;
+}
 if ($path === '/hashwx.wasm' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
     $file = __DIR__ . '/../vendor/hashwx/hashwx.wasm';
     if (!is_file($file)) { http_response_code(503); return; }

@@ -9,7 +9,9 @@
 
 所有版本部署前在仓库根目录运行 `npm ci`，动态混淆构建需要 Node.js 24.2+。升级时同步部署后端、共享协议和 `web/`。新数据库会按 `shared/schema.sql` 自动建表。使用旧配置表的实例需执行下方升级步骤。
 
-Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项，并允许同源 `connect-src`。将 `/load.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。保留加载器的 `Cache-Control: no-store`，并在接入流量前确认首代已构建。
+Widget 在浏览器中通过 `blob:` 脚本组装。同源业务页的 CSP 应允许 `script-src 'self' blob: 'wasm-unsafe-eval'` 中的来源和选项、同源 `connect-src` 以及 Widget 注入的样式。将 `/load.js`、`/widget-chunks/` 和 `/hashwx.wasm` 接入同源。加载器请求会检查换代阈值。生产环境请同时运行独立换代进程，让它提前完成构建。保留加载器的 `Cache-Control: no-store`，并在接入流量前确认首代已构建。
+
+根目录与 `/LICENSE` 始终可访问。需要公开演示时，用同一数据库运行 `node demo/register.cjs https://example.com --enable`。演示位于 `/demo.html`，也可在管理后台开关。关闭后页面和演示应用停用，其他已登记应用保持可用。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -146,6 +148,12 @@ WantedBy=multi-user.target
 PHP 8.2+ 需启用 PDO SQLite 与 OpenSSL。用 FPM pool 的 `env[DINO_SECRET]`、`env[DINO_DB]` 或服务管理器注入配置，并让 Nginx 把四个路径交给各自的文件。下面的片段放进已有 HTTPS `server` 块，按实际路径调整。
 
 ```nginx
+location ~ ^/(?:demo\.html|demo\.css|demo\.js|LICENSE)?$ {
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME /opt/dinocaptcha-oss/php/public/demo.php;
+    fastcgi_pass unix:/run/php/php8.2-fpm.sock;
+}
+
 location ~ ^/api/(init|puzzle|verify|token)$ {
     client_max_body_size 16k;
     include fastcgi_params;
@@ -190,7 +198,7 @@ Node.js 使用 `node node/server.mjs` 启动。Python 安装 `python/requirement
 gunicorn --chdir python --bind 127.0.0.1:8082 --workers 2 server:application
 ```
 
-Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.1.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
+Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.2.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
 
 保持后端仅监听回环接口。为后端设置 `DINO_TRUSTED_PROXY=127.0.0.1`，并让代理覆盖同名请求头。示例使用 Node.js 的 8081 端口，Python 改为 8082。
 

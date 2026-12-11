@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在线演示 · DinoCaptcha</title>
+<link rel="stylesheet" href="demo.css">
+<header class="top"><strong>DinoCaptcha</strong><nav aria-label="主导航"><a href="./">部署状态</a><a href="https://github.com/ypyhm/DinoWebCaptcha">GitHub</a></nav></header>
+<main class="wrap">
+    <h1>在线演示</h1>
+    <div class="card workbench">
+        <section class="config">
+            <h2>体验设置</h2>
+            <label for="mode">验证方式</label>
+            <select id="mode">
+                <option value="auto">智能验证</option>
+                <option value="slider">滑块拼图 V1</option>
+                <option value="slider-v2">弧形滑块 V2</option>
+                <option value="curve">曲线重合</option>
+                <option value="text">文字点选</option>
+                <option value="icon">图标点选</option>
+            </select>
+            <label for="theme">外观</label>
+            <select id="theme">
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+                <option value="glass">毛玻璃</option>
+            </select>
+        </section>
+        <section class="stage">
+            <div class="sample">
+                <h2>安全验证</h2>
+                <div id="captcha"></div>
+                <p id="result" role="status"></p>
+                <button id="again" type="button" class="secondary">重新验证</button>
+            </div>
+        </section>
+    </div>
+</main>
+<script src="load.js" defer></script>
+<script src="demo.js" defer></script>
+</html>

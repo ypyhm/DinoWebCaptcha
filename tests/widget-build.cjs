@@ -67,7 +67,7 @@ assert.ok(size <= targetBytes);
 
 async function verifyInitialization() {
     const element = () => ({
-        style: {}, setAttribute() {}, append() {}, replaceChildren(...children) { this.children = children; },
+        style: {}, setAttribute() {}, append(...children) { this.children = [...(this.children || []), ...children]; }, replaceChildren(...children) { this.children = children; },
         getContext() { return null; }, addEventListener() {},
     });
     const root = {...element(), replaceChildren(child) { this.panel = child; }};
@@ -82,6 +82,8 @@ async function verifyInitialization() {
             return {ok: false, json: async () => ({error: 'invalid_site_context'})};
         }}, {timeout: 1000});
     await runtime.boot(root, {siteKey: "fixture"}).reset();
+    const brand = root.panel.children.find(item => item.textContent === 'Dino');
+    assert.equal(brand?.href, 'https://github.com/ypyhm/DinoWebCaptcha');
     assert.ok(request, `Built widget did not initialize: ${root.panel.children?.[0]?.textContent}`);
     const [url, packet] = request;
     assert.equal(url, 'https://captcha.example/api/init');

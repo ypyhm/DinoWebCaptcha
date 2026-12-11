@@ -52,6 +52,7 @@ async function load() {
     renderSites(siteCatalog.sites);
     const {settings, backgrounds, behavior, learning} = snapshot;
     find('behavior-mode').value = settings.behavior_mode;
+    find('demo-enabled').checked = settings.demo_enabled === 1;
     find('behavior-totals').textContent = `近 7 天 · 已评估 ${behavior.assessed} · 风险信号 ${behavior.elevated} · 要求换题 ${behavior.retried}`;
     find('behavior-learning').textContent = `动态基线 · 生效 ${learning.ready}/${learning.cohorts} 组 · 累计 ${learning.samples} 个样本`;
     for (const key of Object.keys(fields)) find(key).value = settings[key];
@@ -205,8 +206,19 @@ submit('settings', async () => {
         string_calls: Number(find('string_calls').checked),
         sha256_compat: Number(find('sha256_compat').checked),
         behavior_mode: Number(find('behavior-mode').value),
+        demo_enabled: Number(find('demo-enabled').checked),
         ipnet_enabled: Number(find('ipnet_enabled').checked), ipnet_noncommercial: find('noncommercial').checked}));
     await load();
+});
+find('export-model').onclick = () => run(async () => {
+    const response = await authorizedFetch('/model/export');
+    if (!response.ok) throw new Error((await response.json()).error);
+    const file = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = file;
+    link.download = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')?.[1] || 'dino-behavior.modal';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(file), 1000);
 });
 find('rotate').onclick = () => run(async () => {
     await request('/rotate', 'POST');

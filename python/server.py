@@ -420,6 +420,11 @@ def pow_request(path, raw=False, **values):
 def process(environ):
     path = environ["PATH_INFO"]
     method = environ["REQUEST_METHOD"]
+    types = {"/": "text/html", "/demo.html": "text/html", "/demo.css": "text/css",
+             "/demo.js": "application/javascript", "/LICENSE": "text/plain"}
+    if path in types and method == "GET":
+        status, body = pow_request("public-demo", raw=True, page=path)
+        return body, status, (types[path] if status == 200 else "text/plain") + "; charset=utf-8", ()
     if path == "/hashwx.wasm" and method == "GET":
         try:
             return (ROOT / "vendor/hashwx/hashwx.wasm").read_bytes(), 200, "application/wasm", ()

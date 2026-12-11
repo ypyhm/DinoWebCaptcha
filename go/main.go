@@ -999,9 +999,28 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 	}
 }
 
+var demoTypes = map[string]string{
+	"/": "text/html", "/demo.html": "text/html", "/demo.css": "text/css",
+	"/demo.js": "application/javascript", "/LICENSE": "text/plain",
+}
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if pageType, ok := demoTypes[r.URL.Path]; ok && r.Method == http.MethodGet {
+		status, body, err := requestPow(r.Context(), "public-demo", url.Values{"page": {r.URL.Path}})
+		if err != nil {
+			writeJSON(w, 503, map[string]any{"error": "unavailable"})
+			return
+		}
+		if status != 200 {
+			pageType = "text/plain"
+		}
+		w.Header().Set("Content-Type", pageType+"; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+		return
+	}
 	if r.URL.Path == "/hashwx.wasm" && r.Method == http.MethodGet {
 		if wasm, err := os.ReadFile(filepath.Join(s.root, "vendor/hashwx/hashwx.wasm")); err == nil {
 			w.Header().Set("Content-Type", "application/wasm")

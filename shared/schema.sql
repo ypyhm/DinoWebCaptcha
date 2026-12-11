@@ -139,6 +139,13 @@ CREATE TABLE IF NOT EXISTS captcha_app_credentials (
   site_key TEXT PRIMARY KEY REFERENCES captcha_sites(site_key),
   auth_hash TEXT NOT NULL UNIQUE
 ) STRICT;
+CREATE TABLE IF NOT EXISTS demo_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1))
+) STRICT;
+INSERT OR IGNORE INTO demo_settings(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS demo_sites (
+  site_key TEXT PRIMARY KEY REFERENCES captcha_sites(site_key)
+) STRICT;
 CREATE TABLE IF NOT EXISTS scoped_tokens (
   hash TEXT PRIMARY KEY, site_key TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT NOT NULL,
   audience TEXT NOT NULL, mode TEXT NOT NULL, expires INTEGER NOT NULL

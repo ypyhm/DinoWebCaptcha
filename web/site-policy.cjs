@@ -25,6 +25,9 @@ function sitePolicy(db, input, reputationSubject) {
     }
     const site = db.prepare('SELECT * FROM captcha_sites WHERE site_key=?').get(key);
     if (!site || site.origin !== origin || !JSON.parse(site.purposes).includes(purpose)) throw fail(403, 'site_not_allowed');
+    if (db.prepare('SELECT 1 FROM demo_sites CROSS JOIN demo_settings WHERE site_key=? AND demo_settings.enabled=0').get(key)) {
+        throw fail(403, 'site_not_allowed');
+    }
     const allowed = JSON.parse(site.allowed_modes);
     const now = Math.floor(Date.now() / 1000);
     const {flow, flow_exp: expires, flow_proof: proof} = input;
@@ -51,7 +54,7 @@ function sitePolicy(db, input, reputationSubject) {
     return {mode: available[randomInt(available.length)], site_key: key, purpose, origin, audience: site.audience, pressure, flow: flow ?? ''};
 }
 
-function putSite(db, input) {
+function putSite(db, input, {demo = false} = {}) {
     if (!input || typeof input !== 'object') throw fail(400, 'invalid_site_context');
     const origin = canonicalOrigin(input.origin);
     const {site_key: key, audience, purposes, allowed_modes: allowed} = input;
@@ -67,6 +70,7 @@ function putSite(db, input) {
             ON CONFLICT(site_key) DO UPDATE SET origin=excluded.origin,audience=excluded.audience,
             purposes=excluded.purposes,allowed_modes=excluded.allowed_modes`).run(key,origin,audience,JSON.stringify(purposes),JSON.stringify(allowed));
         const secret = existing ? undefined : rotateAppSecret(db, key);
+        if (demo) db.prepare('INSERT OR IGNORE INTO demo_sites(site_key) VALUES(?)').run(key);
         db.exec('COMMIT');
         return secret;
     } catch (error) {

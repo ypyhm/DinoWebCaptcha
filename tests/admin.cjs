@@ -30,6 +30,7 @@ async function verify() {
         const base = 'http://127.0.0.1:' + port;
         const call = (path, method, body) => fetch(base + path, {method, body, headers: {Authorization: 'Bearer ' + secret}});
         assert.equal((await fetch(base + '/settings')).status, 401);
+        assert.equal((await fetch(base + '/model/export')).status, 401);
         assert.equal((await fetch(base + '/sites/credential', {method: 'POST'})).status, 401);
         const site = {site_key: 'checkout', origin: 'https://shop.example', audience: 'orders', purposes: ['pay'], allowed_modes: ['slider']};
         const first = await (await call('/sites', 'POST', JSON.stringify(site))).json();
@@ -57,6 +58,13 @@ async function verify() {
         db.prepare('INSERT INTO behavior_models VALUES(?,?,?,?,?,?,?,?,?)')
             .run('account', 'text', 'touch', 2, 6500, 1800, 1900, 500, Math.floor(Date.now()/1000));
         assert.deepEqual((await (await call('/settings', 'GET')).json()).learning, {cohorts: 2, ready: 1, samples: 34});
+        const exported = await call('/model/export');
+        assert.match(exported.headers.get('content-disposition'), /\.modal"/);
+        const model = await exported.json();
+        assert.equal(model.format, 'dinowebcaptcha.behavior-model');
+        assert.equal(model.cohorts.length, 2);
+        assert.ok(model.cohorts.every(cohort => !('source' in cohort) && !('device' in cohort)));
+        assert.equal((await call('/settings', 'POST', JSON.stringify({demo_enabled: 1}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,
             obfuscation: 'light', outside_limit: 7, scatter: 4, chunk_count: 3, self_defending: 1, string_calls: 0}))).status, 200);
         const {settings: saved} = await (await call('/settings', 'GET')).json();

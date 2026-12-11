@@ -62,6 +62,35 @@
         behavior_retry: '请更换一道验证题',
     };
     const instructions = { slider: '拖动滑条对齐缺口', 'slider-v2': '沿弧线拖动滑块对齐缺口', curve: '分别调整两条滑杆，使虚线与深色实线重合', text: '按顺序点击', icon: '按顺序点击图标' };
+    const widgetCss = `
+        [data-dino-oss]{--accent:#17674f;--ink:#354f42;--edge:#c6d9ce;--surface:#fff;--track:#edf4f0;
+            position:relative;display:grid;box-sizing:border-box;width:min(340px,100%);padding:0 0 17px;border:1px solid var(--edge);
+            border-radius:6px;background:var(--surface);color:var(--ink);box-shadow:0 2px 6px #204a3514;
+            font:14px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;user-select:none}
+        [data-dino-oss][data-dino-theme="dark"]{--accent:#a8ddd1;--ink:#e0edeb;--edge:#435d61;--surface:#182b32;--track:#2a4045;color-scheme:dark}
+        [data-dino-oss][data-dino-theme="glass"]{--surface:#ffffffd9;background:var(--surface);backdrop-filter:blur(12px)}
+        [data-dino-oss][data-dino-state="open"]{padding:16px 19px 25px;box-shadow:0 12px 28px #17402c24}
+        [data-dino-oss] :focus-visible{outline:2px solid #3c9277;outline-offset:2px}
+        [data-dino-oss] p{margin:0;color:var(--ink);text-align:center;font-size:12px;font-weight:600}
+        [data-dino-oss] [data-dino-part="content"]{display:grid;gap:8px;min-width:0}
+        [data-dino-oss] canvas{display:block;width:100%;height:auto;border-radius:5px;cursor:crosshair}
+        [data-dino-oss] img{display:block;max-width:100%;height:34px;max-inline-size:100%;object-fit:contain;margin-inline:auto;border-radius:4px}
+        [data-dino-oss] input[type="range"]{width:100%;margin:0;accent-color:var(--accent);cursor:pointer}
+        [data-dino-oss] button{appearance:none;min-width:0;min-height:28px;border:1px solid var(--edge);border-radius:4px;
+            padding:4px 9px;background:var(--surface);color:var(--accent);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;cursor:pointer}
+        [data-dino-oss] button:hover:not(:disabled){background:var(--track)}
+        [data-dino-oss] button:disabled{opacity:.55;cursor:default}
+        [data-dino-oss] [data-dino-part="trigger"]{width:100%;height:34px;border:0;font-size:14px;font-weight:600}
+        [data-dino-oss] [data-dino-part="trigger"]::before{content:"";display:inline-block;box-sizing:border-box;width:15px;height:15px;margin-right:8px;vertical-align:-2px;border:1px solid currentColor;border-radius:3px}
+        [data-dino-oss][data-dino-state="success"] [data-dino-part="trigger"]::before{content:"✓";line-height:13px}
+        [data-dino-oss] [data-dino-part="actions"]{display:flex;align-items:center;gap:8px}
+        [data-dino-oss] [data-dino-part="submit"]{margin-left:auto;background:var(--accent);color:var(--surface);border-color:transparent}
+        [data-dino-oss] [data-dino-part="submit"]:hover:not(:disabled){background:var(--accent);filter:brightness(.9)}
+        [data-dino-oss] [data-dino-part="brand"]{position:absolute;right:8px;bottom:4px;color:var(--accent);font-size:10px;font-weight:650;
+            letter-spacing:.07em;line-height:1;text-decoration:none}
+        [data-dino-oss] [data-dino-part="brand"]:hover{text-decoration:underline}
+        @media(max-width:360px){[data-dino-oss][data-dino-state="open"]{padding-inline:10px}}
+    `;
 
     runtime.parts.widget = {methods: {
         __MN_to64__(bytes) {
@@ -278,7 +307,6 @@
             const canvas = document.createElement('canvas');
             canvas.width = 300;
             canvas.height = 150;
-            canvas.style.cssText = 'display:block;max-width:100%;height:auto;cursor:crosshair';
             canvas.setAttribute('aria-label', '验证码题图');
             const context = canvas.getContext('2d');
             const background = new Image();
@@ -288,15 +316,14 @@
             const hint = board.hint_strip ? new Image() : null;
             if (hint) {
                 hint.alt = '需要按顺序点击的' + (board.mode === 'text' ? '字符' : '图标');
-                hint.style.cssText = 'display:block;max-width:100%;height:auto;border-radius:4px';
                 hint.src = 'data:image/png;base64,' + board.hint_strip;
             }
             await Promise.all([background, piece, hint].filter(Boolean).map(image => image.decode()));
             signal.throwIfAborted();
             const finishedPiece = piece ? this.__MN_finishPuzzlePiece__(piece) : null;
             context.imageSmoothingQuality = 'high';
-            if (hint) container.append(hint);
             container.append(canvas);
+            if (hint) container.append(hint);
             behavior.ready();
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
@@ -374,28 +401,60 @@
             return () => second ? [Number(input.value), Number(second.value)] : Number(input.value);
         },
 
-        __MN_mount__(target, {siteKey, purpose = 'verify', binding, base = defaultBase, onSuccess = () => {}} = {}) {
+        __MN_mount__(target, {siteKey, purpose = 'verify', binding, base = defaultBase, theme = 'light', onSuccess = () => {}} = {}) {
             const methods = this;
             if (typeof siteKey !== 'string' || !siteKey) throw new Error('请设置已登记的 siteKey');
             const url = new URL(base, document.baseURI);
             if (!url.pathname.endsWith('/')) url.pathname += '/';
             if (url.origin !== location.origin) throw new Error('Captcha must be served through the page origin');
             const panel = document.createElement('section');
-            panel.style.cssText = 'display:grid;gap:.6rem;justify-items:start';
+            panel.setAttribute('data-dino-oss', '');
+            panel.setAttribute('data-dino-theme', ['light', 'dark', 'glass'].includes(theme) ? theme : 'light');
+            panel.setAttribute('aria-label', 'Dino 安全验证');
+            const style = document.createElement('style');
+            style.textContent = widgetCss;
+            const content = document.createElement('div');
+            content.setAttribute('data-dino-part', 'content');
+            const brand = document.createElement('a');
+            brand.setAttribute('data-dino-part', 'brand');
+            brand.href = 'https://github.com/ypyhm/DinoWebCaptcha';
+            brand.target = '_blank';
+            brand.rel = 'noopener noreferrer';
+            brand.setAttribute('aria-label', 'Dino GitHub 仓库');
+            brand.textContent = 'Dino';
+            panel.append(style, content, brand);
             const status = document.createElement('p');
-            status.style.margin = '0';
             status.setAttribute('role', 'status');
             let controller;
+            function showBar(passed = false) {
+                panel.setAttribute('data-dino-state', passed ? 'success' : 'closed');
+                const button = methods.__MN_button__(passed ? '验证成功' : '点击完成安全验证', start);
+                button.setAttribute('data-dino-part', 'trigger');
+                if (passed) button.disabled = true;
+                content.replaceChildren(button);
+            }
+            function close() {
+                controller?.abort();
+                showBar();
+            }
+            function actions(submit) {
+                const row = document.createElement('div');
+                row.setAttribute('data-dino-part', 'actions');
+                row.append(methods.__MN_button__('换题', start), methods.__MN_button__('关闭', close));
+                if (submit) row.append(submit);
+                return row;
+            }
             async function start() {
                 controller?.abort();
                 controller = new AbortController();
                 const {signal} = controller;
-                panel.replaceChildren(status);
+                panel.setAttribute('data-dino-state', 'open');
+                content.replaceChildren(status);
                 status.textContent = '正在加载题面…';
                 function error(message) {
                     if (signal.aborted) return;
                     status.textContent = message;
-                    panel.replaceChildren(status, methods.__MN_button__('换题', start));
+                    content.replaceChildren(status, actions());
                 }
                 try {
                     if (!window.isSecureContext || !crypto.subtle) throw new Error('请通过 HTTPS 加载验证');
@@ -414,12 +473,11 @@
                             const {token} = await methods.__MN_post__(url, 'verify',
                                 {answer, mark: init.mark, behavior: behavior.report()}, signal, session);
                             if (signal.aborted) return;
-                            status.textContent = '验证成功';
-                            panel.replaceChildren(status);
+                            showBar(true);
                             onSuccess(token);
                         } catch (err) { error(err.message); }
                     }
-                    const answer = await methods.__MN_render__(board, panel, signal, behavior);
+                    const answer = await methods.__MN_render__(board, content, signal, behavior);
                     status.textContent = instructions[board.mode];
                     const send = methods.__MN_button__('提交', () => {
                         const value = answer();
@@ -427,10 +485,11 @@
                         send.disabled = true;
                         submit(value);
                     });
-                    panel.append(send, methods.__MN_button__('换题', start));
+                    send.setAttribute('data-dino-part', 'submit');
+                    content.append(actions(send));
                 } catch (err) { error(err.message); }
             }
-            panel.append(methods.__MN_button__('开始验证', start));
+            showBar();
             target.replaceChildren(panel);
             return {reset: start, destroy() { controller?.abort(); panel.remove(); }};
         },

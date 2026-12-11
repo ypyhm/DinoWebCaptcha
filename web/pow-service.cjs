@@ -8,6 +8,7 @@ let delivery;
 let allowLoader;
 let loadWidget;
 let sitePolicy;
+let publicDemo;
 if (process.env.DINO_DB) {
     const {DatabaseSync} = require('node:sqlite');
     const {readFileSync} = require('node:fs');
@@ -17,6 +18,7 @@ if (process.env.DINO_DB) {
     ({delivery, allowLoader} = require('./delivery.cjs'));
     ({loadWidget} = require('./loader.cjs'));
     ({sitePolicy} = require('./site-policy.cjs'));
+    ({publicDemo} = require('./public-demo.cjs'));
 }
 
 function reply(response, status, body) {
@@ -28,6 +30,12 @@ const server = createServer(async (request, response) => {
     if (request.method !== 'GET' || request.url.length > 2048) return reply(response, 400, {});
     try {
         const url = new URL(request.url, 'http://127.0.0.1');
+        if (url.pathname === '/public-demo' && db) {
+            const result = publicDemo(db, url.searchParams.get('page'));
+            if (!result) return reply(response, 404, {error: 'not_found'});
+            response.writeHead(result.status, {'Content-Type': result.contentType, 'Cache-Control': 'no-store'});
+            return response.end(result.body);
+        }
         if (url.pathname === '/verify') {
             const {salt, nonce, work} = Object.fromEntries(url.searchParams);
             return reply(response, 200, {valid: verify(salt ?? '', nonce, Number(work))});

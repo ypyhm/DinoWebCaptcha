@@ -688,6 +688,10 @@ public final class Server {
         }
     }
 
+    private static final Map<String, String> DEMO_TYPES = Map.of(
+            "/", "text/html", "/demo.html", "text/html", "/demo.css", "text/css",
+            "/demo.js", "application/javascript", "/LICENSE", "text/plain");
+
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -695,6 +699,12 @@ public final class Server {
             String path = exchange.getRequestURI().getRawPath();
             Result result;
             try {
+                if (DEMO_TYPES.containsKey(path) && exchange.getRequestMethod().equals("GET")) {
+                    var page = requestPow("public-demo", Map.of("page", path));
+                    String type = page.statusCode() == 200 ? DEMO_TYPES.get(path) : "text/plain";
+                    send(exchange, page.statusCode(), type, page.body());
+                    return;
+                }
                 if ((path.equals("/load.js")) && exchange.getRequestMethod().equals("GET")) {
                     var loader = requestPow("loader",Map.of("ip", ip(exchange)));
                     send(exchange, loader.statusCode(), loader.statusCode() == 200 ? "text/javascript" : "application/json", loader.body());

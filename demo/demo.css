@@ -1,0 +1,28 @@
+:root{font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#172e28;background:#f5f7f5;line-height:1.6}
+*{box-sizing:border-box}
+body{margin:0}
+a{color:#17674f}
+.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 max(24px,calc((100vw - 1160px)/2));background:#fff;border-bottom:1px solid #dfe7e3}
+.top strong{font-size:18px;color:#193e30}
+.top nav{display:flex;gap:18px}
+.top a{font-size:14px;text-decoration:none}
+.top a:hover{text-decoration:underline}
+.wrap{max-width:1160px;margin:36px auto;padding:0 24px}
+h1{font-size:32px;line-height:1.25;margin:0 0 26px}
+h2{font-size:18px;margin:0 0 18px;color:#233f32}
+.card{background:white;border:1px solid #dfe7e3;border-radius:16px;box-shadow:0 2px 5px #153d2710}
+.deployed{padding:32px}
+.deployed p{margin:10px 0;color:#415c52;overflow-wrap:anywhere}
+.workbench{display:grid;grid-template-columns:minmax(220px,.85fr) minmax(0,1.15fr)}
+.config{padding:32px}
+.config label{display:block;margin:16px 0 7px;color:#4d6559;font-size:13px;font-weight:600}
+.config select{display:block;width:100%;min-height:44px;padding:8px 12px;background:#fff;color:#263f34;border:1px solid #cbd9d1;border-radius:8px;font:inherit;font-size:14px}
+.stage{padding:38px 40px;background:#f0f5ef;border-left:1px solid #dfe7e3;border-radius:0 15px 15px 0}
+.sample{max-width:440px;margin:auto;padding:24px;background:#fff;border:1px solid #d9e4da;border-radius:14px}
+.sample h2{font-size:21px;color:#254730}
+.secondary{padding:8px 12px;color:#17674f;background:#fff;border:1px solid #bdcfc4;border-radius:6px;font:inherit;font-size:13px;cursor:pointer}
+.secondary:hover{background:#edf4f0}
+#result{min-height:20px;margin:8px 0;color:#17674f;font-size:13px}
+:focus-visible{outline:3px solid #43977c;outline-offset:3px}
+@media(max-width:700px){.workbench{grid-template-columns:minmax(0,1fr)}.stage{border-left:0;border-top:1px solid #dfe7e3;border-radius:0 0 15px 15px}.config,.stage,.deployed{padding:24px}}
+@media(max-width:420px){.top,.wrap{padding-inline:14px}.wrap{margin-block:24px}.stage,.sample{padding:12px}h1{font-size:24px}}

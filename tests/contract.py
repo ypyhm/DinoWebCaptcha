@@ -117,7 +117,15 @@ def exchange(base, stage, data, session, expected=200, extra=None, client=None, 
 
 
 def verify_contract(base, db):
-    assert request(base + "/")[0] == 404
+    status, home = request(base + "/")
+    assert status == 200 and "dinocaptcha已成功部署！".encode() in home and b'demo.html' not in home
+    assert request(base + "/LICENSE")[1].startswith(b"DinoWebCaptcha Noncommercial Software License")
+    assert request(base + "/demo.html")[0] == 404
+    with closing(sqlite3.connect(db)) as db_handle, db_handle:
+        db_handle.execute("UPDATE demo_settings SET enabled=1")
+    assert b'id="mode"' in request(base + "/demo.html")[1]
+    with closing(sqlite3.connect(db)) as db_handle, db_handle:
+        db_handle.execute("UPDATE demo_settings SET enabled=0")
     assert request(base + "/config.php")[0] == 404
     assert request(base + "/widget.js")[0] == 404
     assert request(base + "/shared/schema.sql")[0] == 404
@@ -563,7 +571,7 @@ def main():
             "php": [args.php, "-S", f"127.0.0.1:{port}", "-t", "php/public", "php/router.php"],
             "node": ["node", "node/server.mjs"],
             "python": [os.sys.executable, "python/server.py"],
-            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.1.0.jar"],
+            "java": [args.java, "-Djava.awt.headless=true", "-jar", "java/target/dinocaptcha-9.2.0.jar"],
             "go": [args.go_server],
         }
         with tempfile.TemporaryFile() as log:

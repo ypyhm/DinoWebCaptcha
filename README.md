@@ -36,7 +36,7 @@ python python/server.py
 
 # Java 21+ 和 Maven 3.9+
 mvn -f java/pom.xml package
-java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.1.0.jar
+java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.2.0.jar
 
 # Go 1.26+
 mkdir -p var
@@ -49,6 +49,14 @@ mkdir -p var
 ## 🔌 接入业务页面
 
 将 `/load.js`、`/widget-chunks/`、`/hashwx.wasm` 和 `/api/` 接到业务页同一源，在 HTTPS 或本机开发环境中加载组件。
+
+根目录展示部署状态、许可证和仓库链接。在线演示默认关闭。使用正式页面 Origin 注册独立演示应用，再通过管理后台开启。
+
+```sh
+DINO_DB=/var/lib/dino/captcha.sqlite node demo/register.cjs https://example.com --enable
+```
+
+演示位于 `/demo.html`，每种题型都有独立站点密钥。关闭演示时入口隐藏，演示应用也停止签发。管理后台可导出行为模型为 `.modal` 文件，内容为版本化 JSON 和分组聚合基线。
 
 ```html
 <form method="post" action="/signup">

@@ -5,6 +5,7 @@ import hashwx from '../web/hashwx.cjs';
 import sites from '../web/site-policy.cjs';
 import riskIdentity from '../web/risk-identity.cjs';
 import widgetLoader from '../web/loader.cjs';
+import publicSite from '../web/public-demo.cjs';
 import { createServer } from 'node:http';
 import { resolve, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -309,6 +310,13 @@ function json(response, status, data) {
 const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const url = (request.url ?? '').split('?')[0];
+    if (request.method === 'GET') {
+        const page = publicSite.publicDemo(db, url);
+        if (page) {
+            response.writeHead(page.status, {'Content-Type': page.contentType, 'Cache-Control': 'no-store'});
+            return response.end(page.body);
+        }
+    }
     if (url === '/hashwx.wasm' && request.method === 'GET') {
         try {
             const wasm = readFileSync(hashwx.wasmPath);
