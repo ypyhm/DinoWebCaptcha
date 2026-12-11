@@ -198,7 +198,7 @@ Node.js 使用 `node node/server.mjs` 启动。Python 安装 `python/requirement
 gunicorn --chdir python --bind 127.0.0.1:8082 --workers 2 server:application
 ```
 
-Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.7.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
+Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.8.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
 
 保持后端仅监听回环接口。为后端设置 `DINO_TRUSTED_PROXY=127.0.0.1`，并让代理覆盖同名请求头。示例使用 Node.js 的 8081 端口，Python 改为 8082。
 
@@ -233,6 +233,7 @@ location ^~ /widget-chunks/ {
 - 换代默认每 60 分钟或每代成功验证 500 次，满 50 分钟即可下发新代。换代时旧代至少留 10 分钟，并按配置增加旧代初始化的限流权重。
 - 混淆默认使用原版档，轻量档会关闭控制流平坦化。保存混淆变更后会排队换代。运行中的换代进程会自动处理，也可以点击「立即换代」。页面显示当前代、成功次数、计划换代时间和构建状态。
 - 「风控与题图」中的行为风控可设为关闭、仅观察或自适应，默认自适应。仅观察允许学习和累计统计，保持验证放行策略。后台可查看基线生效组数、样本数，以及最近七天的评估、风险信号和换题数。升级现有实例时同步更新 `shared/behavior-*.sql`，重启后端和常驻服务，并手动换代下发新版 Widget。
+- 「周期和混淆」可分别选择混淆档位和控制流平坦化比例。选择「跟随混淆档位」沿用预设，0 关闭，5%–20% 用于下一代分块和加载器。
 - 轨迹基线按站点和题型分别学习，至少需要 32 次符合学习条件的鼠标验证。新实例和升级实例都从新通过的验证开始学习。每组基线在最后一次入样后保留 48 小时，按设备和来源限量取样。服务端只保存每组的聚合统计，后台可查看预热进度并导出 `.modal`。
 - 「行为模型」支持导入版本 1 或 2 的 `.modal` 文件。应用须预先登记，导入只覆盖文件中声明的分组。冻结期间暂停学习并保留当前基线及有效期，恢复后继续更新。控制台概述使用 UTC 自然日。
 - 服务端在初始化时拒绝报告 WebDriver 或缺少 2D Canvas 的浏览器。存储和 Worker 同时不可用只增加限流权重。WebAssembly 兼容仍由独立开关控制。

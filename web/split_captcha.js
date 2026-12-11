@@ -98,7 +98,9 @@ function shuffle(list) {
     }
 }
 
-function build({sources, keys, light = false, selfDefending = true, stringCalls = true, messageCodec}) {
+function build({sources, keys, light = false, selfDefending = true, stringCalls = true, messageCodec, flattenPercent = -1}) {
+    const methodFlatten = flattenPercent >= 0 ? flattenPercent / 100 : light ? 0 : .05;
+    const wrapperFlatten = flattenPercent >= 0 ? flattenPercent / 100 : light ? 0 : .10;
     const names = Object.keys(keys);
     if (names.length < 3 || names.length > 5) throw new Error('Expected 3–5 chunks');
     const shells = Object.create(null), methods = [];
@@ -159,13 +161,13 @@ function build({sources, keys, light = false, selfDefending = true, stringCalls 
             const transformed = obfuscate(methods, {
                 compact: true, identifierNamesGenerator: 'mangled', renameGlobals: false,
                 reservedNames: ['^dinoMethodGroup$'],
-                stringArray: true, stringArrayThreshold: 0.1, stringArrayEncoding: [],
+                stringArray: true, stringArrayThreshold: light ? .05 : .1, stringArrayEncoding: [],
                 stringArrayCallsTransform: stringCalls,
                 stringArrayCallsTransformThreshold: 0.5,
                 stringArrayWrappersCount: 1, stringArrayWrappersChainedCalls: false,
                 stringArrayWrappersType: 'function', stringArrayWrappersParametersMaxCount: 2,
                 transformObjectKeys: false, simplify: true,
-                controlFlowFlattening: !light, controlFlowFlatteningThreshold: 0.05,
+                controlFlowFlattening: methodFlatten > 0, controlFlowFlatteningThreshold: methodFlatten,
                 deadCodeInjection: false, selfDefending
             }).getObfuscatedCode();
             const implementation = selfDefending ? transformed : minify(transformed, {compress: {passes: 2}}).code;
@@ -188,9 +190,9 @@ function build({sources, keys, light = false, selfDefending = true, stringCalls 
         const wrapper = obfuscate(renameBindings(source), {
             compact: true, identifierNamesGenerator: 'hexadecimal',
             reservedNames: [bindingPattern],
-            stringArray: true, stringArrayEncoding: [], stringArrayThreshold: 1,
+            stringArray: true, stringArrayEncoding: [], stringArrayThreshold: light ? .75 : 1,
             stringArrayRotate: true, stringArrayShuffle: true, simplify: true,
-            controlFlowFlattening: !light, controlFlowFlatteningThreshold: 0.1,
+            controlFlowFlattening: wrapperFlatten > 0, controlFlowFlatteningThreshold: wrapperFlatten,
             deadCodeInjection: false, selfDefending, debugProtection: false
         }).getObfuscatedCode();
         const marker = /\bDINO_PART_PAYLOAD\b/g;

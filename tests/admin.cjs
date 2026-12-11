@@ -48,6 +48,7 @@ async function verify() {
         assert.notEqual(rotated.app_secret, first.app_secret);
         assert.equal((await call('/settings', 'POST', JSON.stringify({ipnet_enabled: 1}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({chunk_count: 2}))).status, 400);
+        assert.equal((await call('/settings', 'POST', JSON.stringify({flatten_percent: 25}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({behavior_mode: 3}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({behavior_mode: 1}))).status, 200);
         db.prepare('INSERT INTO behavior_daily VALUES(?,?,?,?)').run(Math.floor(Date.now()/86400000), 7, 3, 1);
@@ -87,9 +88,10 @@ async function verify() {
         assert.deepEqual(await (await call('/model/state','POST','{"frozen":false}')).json(), {frozenAt:null});
         assert.equal((await call('/settings', 'POST', JSON.stringify({demo_enabled: 1}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,
-            obfuscation: 'light', outside_limit: 7, scatter: 4, chunk_count: 3, self_defending: 1, string_calls: 0}))).status, 200);
+            obfuscation: 'light', outside_limit: 7, scatter: 4, chunk_count: 3, self_defending: 1, string_calls: 0, flatten_percent:15}))).status, 200);
         const {settings: saved} = await (await call('/settings', 'GET')).json();
         assert.deepEqual([saved.chunk_count, saved.self_defending, saved.string_calls], [3, 1, 0]);
+        assert.equal(saved.flatten_percent, 15);
         const settings = db.prepare('SELECT * FROM runtime_policy').get();
         assert.equal(settings.lifetime, 900);
         assert.equal(settings.outside_limit, 7);

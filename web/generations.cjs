@@ -21,7 +21,7 @@ const current = db.prepare(`
     FROM js_generations g WHERE g.retired IS NULL
 `);
 const readPolicy = db.prepare('SELECT * FROM runtime_policy');
-const readChunks = db.prepare('SELECT * FROM chunk_build_settings WHERE id=1');
+const readChunks = db.prepare('SELECT chunk_count,self_defending,string_calls,flatten_percent FROM chunk_build_settings JOIN obfuscation_settings USING(id) WHERE id=1');
 const now = () => Math.floor(Date.now() / 1000);
 const due = (row, policy) => !row?.split || !row.secured || !row.randomized || now() >= row.created + policy.lifetime - policy.lead ||
     row.successes >= policy.successes || policy.rotation_request !== policy.rotation_applied;

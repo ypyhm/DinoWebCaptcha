@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS chunk_build_settings (
   string_calls INTEGER NOT NULL CHECK(string_calls IN (0,1))
 ) STRICT;
 INSERT OR IGNORE INTO chunk_build_settings VALUES(1,0,1,1);
+CREATE TABLE IF NOT EXISTS obfuscation_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  flatten_percent INTEGER NOT NULL CHECK(flatten_percent IN (-1,0,5,10,15,20))
+) STRICT;
+INSERT OR IGNORE INTO obfuscation_settings VALUES(1,-1);
 CREATE TABLE IF NOT EXISTS hashwx_gates (
   id TEXT PRIMARY KEY, mark TEXT NOT NULL, salt TEXT NOT NULL,
   difficulty INTEGER NOT NULL CHECK(difficulty BETWEEN 10 AND 14),

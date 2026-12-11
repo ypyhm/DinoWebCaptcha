@@ -84,7 +84,9 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
     const seed = randomBytes(16);
     const key = createHash('sha256').update(seed).digest();
     const chunks = Object.create(null);
-    const blocks = Object.entries(split({sources: {widget: source}, keys, light: profile === 'light',
+    const flattenPercent = options.flatten_percent ?? -1;
+    const flatten = flattenPercent >= 0 ? flattenPercent / 100 : profile === 'light' ? 0 : .05;
+    const blocks = Object.entries(split({sources: {widget: source}, keys, light: profile === 'light', flattenPercent,
         messageCodec: renderMessageCodec(generation),
         selfDefending: options.self_defending !== 0, stringCalls: options.string_calls !== 0})).map(([id, {code}]) => {
         const iv = randomBytes(12);
@@ -104,8 +106,8 @@ function buildWidget(generation = randomBytes(8).toString('hex'), profile = 'ori
     const compiled = obfuscate(renameBindings(compact, [], 1), {
         compact: true, identifierNamesGenerator: 'mangled', identifiersPrefix: '_dinoLoader', renameGlobals: false,
         reservedNames: [bindingPattern],
-        stringArray: true, stringArrayEncoding: [], stringArrayThreshold: 0.1,
-        controlFlowFlattening: profile === 'original', controlFlowFlatteningThreshold: 0.05,
+        stringArray: true, stringArrayEncoding: [], stringArrayThreshold: profile === 'light' ? .05 : .1,
+        controlFlowFlattening: flatten > 0, controlFlowFlatteningThreshold: flatten,
         deadCodeInjection: false, selfDefending: true, debugProtection: false
     }).getObfuscatedCode();
     const marker = /\bDINO_WIDGET_GENERATION\b/g;

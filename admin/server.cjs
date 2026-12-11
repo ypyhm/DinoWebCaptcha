@@ -42,6 +42,8 @@ function saveSettings(input) {
         if (key === 'ipnet_noncommercial') continue;
         if (key === 'obfuscation') {
             if (value !== 'light' && value !== 'original') throw fail(400, '无效混淆档位');
+        } else if (key === 'flatten_percent') {
+            if (![-1,0,5,10,15,20].includes(value)) throw fail(400, '无效控制流平坦化强度');
         } else if (!Object.hasOwn(policy, key) || !Number.isInteger(value) || value < policy[key][0] || value > policy[key][1]) {
             throw fail(400, '无效参数 ' + key);
         }
@@ -54,7 +56,7 @@ function saveSettings(input) {
         }
         const combined = {...before, ...input};
         if (combined.lead_minutes >= combined.rotation_minutes) throw fail(400, '提前量要小于换代周期');
-        const otherSettings = ['ipnet_noncommercial', 'sha256_compat', 'behavior_mode', 'demo_enabled', ...chunkKeys];
+        const otherSettings = ['ipnet_noncommercial', 'sha256_compat', 'behavior_mode', 'demo_enabled', 'flatten_percent', ...chunkKeys];
         const keys = Object.keys(input).filter(key => !otherSettings.includes(key));
         if (keys.length) {
             const fields = keys.map(key => key + '=?');
@@ -73,7 +75,10 @@ function saveSettings(input) {
         const nextChunks = chunkKeys.map(key => input[key] ?? chunks[key]);
         const chunkChanged = chunkKeys.some((key, index) => chunks[key] !== nextChunks[index]);
         if (chunkChanged) db.prepare('UPDATE chunk_build_settings SET chunk_count=?, self_defending=?, string_calls=? WHERE id=1').run(...nextChunks);
-        const rotate = combined.obfuscation !== before.obfuscation || chunkChanged;
+        const flatten = db.prepare('SELECT flatten_percent FROM obfuscation_settings WHERE id=1').get().flatten_percent;
+        const nextFlatten = input.flatten_percent ?? flatten;
+        if (nextFlatten !== flatten) db.prepare('UPDATE obfuscation_settings SET flatten_percent=? WHERE id=1').run(nextFlatten);
+        const rotate = combined.obfuscation !== before.obfuscation || chunkChanged || nextFlatten !== flatten;
         if (rotate) db.exec('UPDATE configuration SET rotation_request=rotation_request+1 WHERE id=1');
         db.exec('COMMIT');
         return rotate;
@@ -237,6 +242,7 @@ createServer(async (req, res) => {
                 WHERE expires>? GROUP BY site_key,challenge_mode)`).get(modelTime);
             const backgrounds = db.prepare('SELECT id,created FROM backgrounds ORDER BY id DESC').all();
             Object.assign(settings, db.prepare('SELECT chunk_count,self_defending,string_calls FROM chunk_build_settings WHERE id=1').get());
+            settings.flatten_percent = db.prepare('SELECT flatten_percent FROM obfuscation_settings WHERE id=1').get().flatten_percent;
             return json(res, 200, {settings, behavior, learning, trajectoryLearning, frozenAt, ...generationStatus(), backgrounds});
         }
         if (req.method === 'POST' && path === '/settings') {

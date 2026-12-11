@@ -66,6 +66,7 @@ async function load() {
     find('behavior-learning').textContent = `时间样本 ${learning.samples} · 轨迹样本 ${trajectoryLearning.samples} · 风险信号 ${behavior.elevated}`;
     for (const key of Object.keys(fields)) find(key).value = settings[key];
     find('obfuscation').value = settings.obfuscation;
+    find('flatten_percent').value = settings.flatten_percent;
     find('chunk_count').value = settings.chunk_count;
     for (const key of ['self_defending', 'string_calls']) find(key).checked = settings[key] === 1;
     find('ipnet_enabled').checked = settings.ipnet_enabled === 1;
@@ -255,6 +256,7 @@ setInterval(() => refreshGeneration().catch(() => {}), 5000);
 submit('settings', async () => {
     const fieldsInput = Object.fromEntries(Object.keys(fields).map(key => [key, Number(find(key).value)]));
     await request('/settings', 'POST', JSON.stringify({...fieldsInput, obfuscation: find('obfuscation').value,
+        flatten_percent: Number(find('flatten_percent').value),
         chunk_count: Number(find('chunk_count').value),
         self_defending: Number(find('self_defending').checked),
         string_calls: Number(find('string_calls').checked),
