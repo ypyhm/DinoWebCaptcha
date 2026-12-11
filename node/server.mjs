@@ -6,6 +6,7 @@ import sites from '../web/site-policy.cjs';
 import riskIdentity from '../web/risk-identity.cjs';
 import widgetLoader from '../web/loader.cjs';
 import publicSite from '../web/public-demo.cjs';
+import backgrounds from '../web/backgrounds.cjs';
 import { createServer } from 'node:http';
 import { resolve, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -164,7 +165,7 @@ function issuePuzzle(data, now, id, ip) {
         recordReputation(gate, 3, now);
         throw fail(400, 'invalid_proof');
     }
-    const rgb = query('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1')?.rgb;
+    const rgb = backgrounds.backgroundFor(db, id, row.mode);
     const [board, answer] = makeBoard(row.mode, rgb, settings.scatter, data.pixel_ratio === 2 ? 2 : 1);
     const changed = run('UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL', JSON.stringify(answer), id, now);
     if (!changed.changes) throw fail(409, 'challenge_unavailable');

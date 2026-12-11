@@ -223,7 +223,7 @@ def puzzle(db, data, now, challenge_id, risk):
     if not valid:
         record_reputation(db, gate, 3, now)
         raise ApiError(400, "invalid_proof")
-    status, prepared = pow_request("board", mode=row["mode"], scale="2" if data.get("pixel_ratio") == 2 else "1")
+    status, prepared = pow_request("board", mode=row["mode"], challenge=challenge_id, scale="2" if data.get("pixel_ratio") == 2 else "1")
     if status != 200:
         raise ApiError(503,"unavailable")
     board, answer = prepared["board"], prepared["answer"]

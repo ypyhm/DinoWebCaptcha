@@ -70,7 +70,7 @@ export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
         const x = randomInt(minX * 4, maxX * 4 + 1) / 4;
         const bend = mode === 'slider-v2' ? randomInt(32, 58) : 0;
         const y = bend ? randomInt(79, 102) : randomInt(30, 98);
-        const size = randomInt(29, 39);
+        const size = mode === 'slider-v2' ? 46 : 44;
         const tilt = randomInt(-18, 19) * Math.PI / 180;
         const center = size / 2;
         const mainMask = randomInt(sliderMasks.length);

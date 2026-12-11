@@ -2,6 +2,7 @@
 
 const {createServer} = require('node:http');
 const {verify} = require('./hashwx.cjs');
+const {backgroundFor} = require('./backgrounds.cjs');
 const port = Number(process.env.DINO_POW_PORT || 8787);
 let db;
 let delivery;
@@ -56,9 +57,9 @@ const server = createServer(async (request, response) => {
         if (url.pathname === '/board' && db) {
             const mode = url.searchParams.get('mode');
             const {makeBoard} = await import('../node/boards.mjs');
-            const background = db.prepare('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1').get();
+            const background = backgroundFor(db, url.searchParams.get('challenge'), mode);
             const {scatter, behavior_mode} = db.prepare('SELECT scatter,mode AS behavior_mode FROM runtime_policy CROSS JOIN behavior_policy').get();
-            const [board, answer] = makeBoard(mode, background?.rgb, scatter, url.searchParams.get('scale') === '2' ? 2 : 1);
+            const [board, answer] = makeBoard(mode, background, scatter, url.searchParams.get('scale') === '2' ? 2 : 1);
             return reply(response,200,{board: {...board, behavior_enabled: behavior_mode !== 0},answer});
         }
         if (url.pathname === '/site' && db) {

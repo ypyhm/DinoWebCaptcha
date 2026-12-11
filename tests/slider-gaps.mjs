@@ -10,6 +10,7 @@ const background = Buffer.alloc(width * height * 3, color);
 for (const mode of ['slider', 'slider-v2']) {
     for (let sample = 0; sample < 12; sample++) {
         const [puzzle, answer] = makeBoard(mode, background);
+        assert.equal(puzzle.size, mode === 'slider-v2' ? 46 : 44);
         const image = PNG.sync.read(Buffer.from(puzzle.image, 'base64'));
         const regions = [];
         for (let x = 0; x < width; x++) {

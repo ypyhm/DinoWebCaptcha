@@ -620,7 +620,7 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 	if string(data["pixel_ratio"]) == "2" {
 		scale = "2"
 	}
-	status, response, err := requestPow(ctx, "board", url.Values{"mode": {mode}, "scale": {scale}})
+	status, response, err := requestPow(ctx, "board", url.Values{"mode": {mode}, "challenge": {id}, "scale": {scale}})
 	var challenge struct {
 		Board  map[string]any
 		Answer json.RawMessage

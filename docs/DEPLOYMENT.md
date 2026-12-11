@@ -198,7 +198,7 @@ Node.js 使用 `node node/server.mjs` 启动。Python 安装 `python/requirement
 gunicorn --chdir python --bind 127.0.0.1:8082 --workers 2 server:application
 ```
 
-Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.5.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
+Java 的可执行 JAR 由 Spring Boot Loader 启动，应用入口为 `dino.Server`。在仓库根目录运行 `mvn -f java/pom.xml package` 后执行 `java -Djava.awt.headless=true -jar java/target/dinocaptcha-9.6.0.jar`。Go 在 `go/` 内执行 `go build -o ../var/dino-go .`，再从仓库根目录启动该文件。默认端口分别为 8083 和 8084。示例把 `DINO_DB` 设为绝对路径，确保后端与管理服务指向同一个文件。
 
 保持后端仅监听回环接口。为后端设置 `DINO_TRUSTED_PROXY=127.0.0.1`，并让代理覆盖同名请求头。示例使用 Node.js 的 8081 端口，Python 改为 8082。
 
@@ -305,3 +305,5 @@ python tests/contract.py go
 契约测试使用临时 SQLite 数据库。发布前检查 `git status --short`，在 GitHub 打开仓库后确认 Actions 成功。
 
 部署时保留 `shared/slider-masks.json`、`shared/icon-glyphs.png` 和文字字形资源。图标图集包含从 [Simple Icons 15.0.0](https://github.com/simple-icons/simple-icons/tree/15.0.0/icons) 取得的图标和项目自有图形，源文件为 `shared/icon-glyphs.svg`。
+
+两版同机部署时，向开源 Node 服务和常驻服务设置 `DINO_DEMO_BACKGROUND_DIR`，指向闭源版 `prepic_dir` 的绝对路径，并授予只读权限。开源演示的图标点选默认使用该目录下的 `shape-landscape`，也可用 `DINO_DEMO_ICON_BACKGROUND_DIR` 指定闭源版 `prepic_shape_dir`。仅登记为演示的应用使用共享素材，其他应用继续使用开源后台题图库。

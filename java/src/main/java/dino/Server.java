@@ -376,7 +376,7 @@ public final class Server {
         }
         if (!protocol.modes.contains(mode)) throw new ApiError(409, "challenge_unavailable");
         var ratio = envelope.data.get("pixel_ratio");
-        var prepared = requestPow("board",Map.of("mode",mode,"scale",ratio != null && ratio.toString().equals("2") ? "2" : "1"));
+        var prepared = requestPow("board",Map.of("mode",mode,"challenge",envelope.id,"scale",ratio != null && ratio.toString().equals("2") ? "2" : "1"));
         if (prepared.statusCode() != 200) throw new ApiError(503,"unavailable");
         var board = JSON.fromJson(new String(prepared.body(),StandardCharsets.UTF_8),JsonObject.class);
         if (exec(db, "UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL",

@@ -11,7 +11,7 @@ Api::serve('puzzle', static function (Api $api, object $request, string $id): ar
         $api->recordReputation($gate, 3);
         throw new ApiError('invalid_proof', 400);
     }
-    [$status,$wire] = Api::powRequest('board', ['mode'=>$row['mode'], 'scale'=>($request->pixel_ratio ?? null) === 2 ? '2' : '1']);
+    [$status,$wire] = Api::powRequest('board', ['mode'=>$row['mode'], 'challenge'=>$id, 'scale'=>($request->pixel_ratio ?? null) === 2 ? '2' : '1']);
     if ($status !== 200) throw new ApiError('unavailable',503);
     $prepared = json_decode($wire,true,flags:JSON_THROW_ON_ERROR);
     $board = $prepared['board'];

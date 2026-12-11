@@ -9,7 +9,7 @@ const {readFileSync, mkdirSync} = require('node:fs');
 const {resolve, dirname, join} = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
 const {PNG} = require('pngjs');
-const jpeg = require('jpeg-js');
+const {decodeBackground} = require('../web/backgrounds.cjs');
 const {createLookup} = require('./ipnet.cjs');
 const {modelState, setFrozen, exportModel, importModel} = require('./behavior-model.cjs');
 
@@ -84,30 +84,9 @@ function saveSettings(input) {
 }
 
 function saveImage(data) {
-    let image;
-    try {
-        if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
-            const w = data.readUInt32BE(16), h = data.readUInt32BE(20);
-            if (w * h > 4200000 || w < 32 || h < 32) throw new Error();
-            image = PNG.sync.read(data);
-        } else if (data[0] === 255 && data[1] === 216) {
-            image = jpeg.decode(data, {maxResolutionInMP: 4, maxMemoryUsageInMB: 64, useTArray: true});
-        } else throw new Error();
-        if (image.width < 32 || image.height < 32) throw new Error();
-    } catch {
-        throw fail(400, '请上传可读取的 PNG 或 JPEG，最大约 400 万像素');
-    }
-    const rgb = Buffer.alloc(300 * 150 * 3);
-    const w = Math.min(image.width, image.height * 2), h = w / 2;
-    for (let y = 0; y < 150; y++) {
-        for (let x = 0; x < 300; x++) {
-            const sx = Math.floor((image.width - w) / 2 + x * w / 300);
-            const sy = Math.floor((image.height - h) / 2 + y * h / 150);
-            const from = (sy * image.width + sx) * 4, to = (y * 300 + x) * 3;
-            const alpha = image.data[from + 3] / 255;
-            for (let c = 0; c < 3; c++) rgb[to + c] = Math.round(image.data[from + c] * alpha + 245 * (1 - alpha));
-        }
-    }
+    let rgb;
+    try { rgb = decodeBackground(data); }
+    catch { throw fail(400, '请上传可读取的 PNG 或 JPEG，最大约 400 万像素'); }
     const stored = db.prepare('INSERT INTO backgrounds(rgb,created) SELECT ?,? WHERE (SELECT count(*) FROM backgrounds)<64')
         .run(rgb, Math.floor(Date.now() / 1000));
     if (!stored.changes) throw fail(409, '题图库已满，请先删除旧图');
