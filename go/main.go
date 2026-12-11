@@ -616,7 +616,11 @@ func (s *server) puzzle(ctx context.Context, data payload, id string, now int64,
 		}
 		return nil, fail(400, "invalid_proof")
 	}
-	status, response, err := requestPow(ctx, "board", url.Values{"mode": {mode}})
+	scale := "1"
+	if string(data["pixel_ratio"]) == "2" {
+		scale = "2"
+	}
+	status, response, err := requestPow(ctx, "board", url.Values{"mode": {mode}, "scale": {scale}})
 	var challenge struct {
 		Board  map[string]any
 		Answer json.RawMessage
@@ -733,6 +737,9 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		}
 		parts = append(parts, part)
 	}
+	if environment["webdriver"] || !environment["canvas"] {
+		return nil, fail(403, "browser_environment_rejected")
+	}
 	fingerprint := digest(fingerprintWire(parts))
 	if !environment["wasm"] {
 		var enabled int
@@ -744,13 +751,7 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		}
 	}
 	weight := int64(1)
-	if environment["webdriver"] {
-		weight += 3
-	}
 	if !environment["storage"] && !environment["worker"] {
-		weight++
-	}
-	if !environment["canvas"] && !environment["webgl"] {
 		weight++
 	}
 	if err := s.limit(ctx, "fp|"+fingerprint, now, fpLimit, weight); err != nil {
@@ -763,9 +764,6 @@ func (s *server) issueGate(ctx context.Context, data payload, key []byte, genera
 		return nil, err
 	}
 	difficulty := 10 + total/4 + pressure
-	if weight >= 4 {
-		difficulty++
-	}
 	gate.difficulty = min(14, difficulty)
 	gate.mark = hex.EncodeToString(randomBytes(16))
 	gate.salt = hex.EncodeToString(randomBytes(32))
@@ -954,10 +952,13 @@ func (s *server) process(w http.ResponseWriter, r *http.Request, stage string, s
 			return nil, err
 		}
 	}
-	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing", "behavior_bursts", "behavior_training_claims", "behavior_motion_models"} {
+	for _, table := range []string{"challenges", "tokens", "limits", "hashwx_gates", "reputation", "challenge_scope_v9", "scoped_tokens_v9", "challenge_timing", "behavior_bursts", "behavior_training_claims"} {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires<=?", now); err != nil {
 			return nil, err
 		}
+	}
+	if _, err = s.db.ExecContext(ctx, "DELETE FROM behavior_motion_models WHERE expires<=coalesce((SELECT frozen_at FROM behavior_model_settings WHERE id=1),?)", now); err != nil {
+		return nil, err
 	}
 	secure, data, err := s.protect(r, stage, input, now)
 	if err != nil {

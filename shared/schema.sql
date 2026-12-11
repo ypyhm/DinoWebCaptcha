@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS behavior_policy (
   mode INTEGER NOT NULL DEFAULT 2 CHECK(mode IN (0,1,2))
 ) STRICT;
 INSERT OR IGNORE INTO behavior_policy(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS behavior_model_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  frozen_at INTEGER CHECK(frozen_at>0)
+) STRICT;
+INSERT OR IGNORE INTO behavior_model_settings(id) VALUES (1);
 CREATE TABLE IF NOT EXISTS behavior_daily (
   day INTEGER PRIMARY KEY, assessed INTEGER NOT NULL, elevated INTEGER NOT NULL, retried INTEGER NOT NULL
 ) STRICT;

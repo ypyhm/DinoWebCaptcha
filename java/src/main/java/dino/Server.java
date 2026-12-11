@@ -375,7 +375,8 @@ public final class Server {
             throw new ApiError(400, "invalid_proof");
         }
         if (!protocol.modes.contains(mode)) throw new ApiError(409, "challenge_unavailable");
-        var prepared = requestPow("board",Map.of("mode",mode));
+        var ratio = envelope.data.get("pixel_ratio");
+        var prepared = requestPow("board",Map.of("mode",mode,"scale",ratio != null && ratio.toString().equals("2") ? "2" : "1"));
         if (prepared.statusCode() != 200) throw new ApiError(503,"unavailable");
         var board = JSON.fromJson(new String(prepared.body(),StandardCharsets.UTF_8),JsonObject.class);
         if (exec(db, "UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL",
@@ -459,6 +460,9 @@ public final class Server {
         } catch (GeneralSecurityException | RuntimeException e) {
             throw new ApiError(400, "invalid_client_data");
         }
+        if (signals.get("webdriver").getAsBoolean() || !signals.get("canvas").getAsBoolean()) {
+            throw new ApiError(403, "browser_environment_rejected");
+        }
         var parts = new JsonArray();
         for (String field : protocol.fingerprint_fields) parts.add(signals.get(field));
         String fp = digest(fingerprintWire(parts));
@@ -467,9 +471,7 @@ public final class Server {
                 if (!row.next() || row.getInt(1) == 0) throw new ApiError(403, "browser_update_required");
             }
         }
-        int weight = 1 + (signals.get("webdriver").getAsBoolean() ? 3 : 0)
-                + (!signals.get("storage").getAsBoolean() && !signals.get("worker").getAsBoolean() ? 1 : 0)
-                + (!signals.get("canvas").getAsBoolean() && !signals.get("webgl").getAsBoolean() ? 1 : 0);
+        int weight = !signals.get("storage").getAsBoolean() && !signals.get("worker").getAsBoolean() ? 2 : 1;
         if (readGate(db, id, now) != null) throw new ApiError(409, "challenge_unavailable");
         limit(db, "fp|" + fp, now, fpLimit, weight);
         String source = digest(secret + "|reputation|source|" + ip);
@@ -479,7 +481,7 @@ public final class Server {
                 source, device, now); var row = query.executeQuery()) {
             total = row.next() ? row.getInt(1) : 0;
         }
-        int difficulty = Math.min(14, 10 + total / 4 + (weight >= 4 ? 1 : 0) + pressure);
+        int difficulty = Math.min(14, 10 + total / 4 + pressure);
         boolean wasm = signals.get("wasm").getAsBoolean();
         if (!wasm) difficulty = Math.max(12, difficulty);
         String mark = HEX.formatHex(random(16)), salt = (wasm ? "" : "s") + HEX.formatHex(random(32));
@@ -658,7 +660,8 @@ public final class Server {
                 int stageLimit = stage.equals("init") ? (risk.maximum + 1) / 2 : 24;
                 limit(db, stage + "|" + risk.ip, now, Math.min(risk.maximum, stageLimit), 1);
             }
-            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims","behavior_motion_models")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
+            for (String table : List.of("challenges", "tokens", "limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims")) exec(db, "DELETE FROM " + table + " WHERE expires<=?", now);
+            exec(db, "DELETE FROM behavior_motion_models WHERE expires<=coalesce((SELECT frozen_at FROM behavior_model_settings WHERE id=1),?)", now);
             var request = protect(db, stage, body, now, exchange.getRequestHeaders().getFirst("Authorization"));
             try {
                 if (!stage.equals("token")) {

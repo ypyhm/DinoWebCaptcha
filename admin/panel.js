@@ -5,6 +5,8 @@ const status = find('status');
 let secret = '';
 let sites = [];
 let previewUrls = [];
+let modelFrozen = false;
+let overviewPeriod = '7';
 const date = value => new Date(value * 1000).toLocaleString();
 const rotationFields = new Set(['rotation_minutes', 'lead_minutes', 'success_limit', 'grace_minutes']);
 const fields = {
@@ -47,14 +49,21 @@ function clearPreviews() {
 
 async function load() {
     const currentSecret = secret;
-    const [snapshot, siteCatalog] = await Promise.all([request('/settings'), request('/sites')]);
+    const [snapshot, siteCatalog] = await Promise.all([request('/settings'), request('/sites'), loadOverview()]);
     if (secret !== currentSecret) return;
     renderSites(siteCatalog.sites);
-    const {settings, backgrounds, behavior, learning, trajectoryLearning} = snapshot;
+    const {settings, backgrounds, behavior, learning, trajectoryLearning, frozenAt} = snapshot;
     find('behavior-mode').value = settings.behavior_mode;
     find('demo-enabled').checked = settings.demo_enabled === 1;
-    find('behavior-totals').textContent = `近 7 天 · 已评估 ${behavior.assessed} · 风险信号 ${behavior.elevated} · 要求换题 ${behavior.retried}`;
-    find('behavior-learning').textContent = `时间基线 · 生效 ${learning.ready}/${learning.cohorts} 组 · ${learning.samples} 个样本；轨迹基线 · 生效 ${trajectoryLearning.ready}/${trajectoryLearning.cohorts} 组 · ${trajectoryLearning.samples} 个样本`;
+    modelFrozen = frozenAt !== null;
+    find('model-state').textContent = modelFrozen ? `基线已冻结 · ${date(frozenAt)}` : '持续学习';
+    find('model-state').toggleAttribute('data-frozen', modelFrozen);
+    find('toggle-model').textContent = modelFrozen ? '恢复模型更新' : '冻结当前模型';
+    find('timing-model-count').textContent = `${learning.ready}/${learning.cohorts} 组已生效`;
+    find('trajectory-model-count').textContent = `${trajectoryLearning.ready}/${trajectoryLearning.cohorts} 组已生效`;
+    find('behavior-assessed').textContent = String(behavior.assessed);
+    find('behavior-retries').textContent = String(behavior.retried);
+    find('behavior-learning').textContent = `时间样本 ${learning.samples} · 轨迹样本 ${trajectoryLearning.samples} · 风险信号 ${behavior.elevated}`;
     for (const key of Object.keys(fields)) find(key).value = settings[key];
     find('obfuscation').value = settings.obfuscation;
     find('chunk_count').value = settings.chunk_count;
@@ -101,6 +110,38 @@ async function load() {
     find('panel').hidden = false;
     find('login').hidden = true;
     find('logout').hidden = false;
+}
+
+async function loadOverview() {
+    const key = secret;
+    const period = overviewPeriod;
+    const {apps, start, end, series} = await request('/overview?period=' + period);
+    if (secret !== key || overviewPeriod !== period) return;
+    find('overview-apps').textContent = String(apps);
+    for (const field of ['assessed','elevated','retried']) {
+        find('overview-' + field).textContent = String(series.reduce((sum, row) => sum + row[field],0));
+    }
+    const dayName = day => new Date(day * 86400000).toISOString().slice(0,10);
+    find('overview-range').textContent = start === end ? dayName(start) : `${dayName(start)} 至 ${dayName(end)}`;
+    const maximum = Math.max(1, ...series.map(row => row.assessed));
+    const counts = new Map(series.map(row => [row.day,row.assessed]));
+    const trend = find('overview-trend');
+    trend.style.setProperty('--days', end-start+1);
+    trend.replaceChildren();
+    for (let day = start; day <= end; day++) {
+        const value = counts.get(day) ?? 0;
+        const column = document.createElement('div');
+        column.className = 'trend-day';
+        column.title = `${dayName(day)} · ${value} 次评估`;
+        column.setAttribute('aria-label',column.title);
+        const bar = document.createElement('span');
+        bar.style.setProperty('--value',Math.round(value/maximum*100)+'%');
+        const tick = document.createElement('time');
+        tick.dateTime = dayName(day);
+        if (end-start<8 || day === start || day === end || (day-start)%7 === 0) tick.textContent = dayName(day).slice(5);
+        column.append(bar,tick);
+        trend.append(column);
+    }
 }
 async function run(action) {
     status.textContent = '处理中…';
@@ -197,6 +238,19 @@ async function refreshGeneration() {
     if (secret === currentSecret && !find('panel').hidden) showGeneration(generation);
 }
 find('refresh').onclick = () => run(refreshGeneration);
+find('overview-controls').onclick = event => {
+    const button = event.target.closest('button[data-period]');
+    if (!button) return;
+    overviewPeriod = button.dataset.period;
+    for (const option of event.currentTarget.querySelectorAll('button')) option.setAttribute('aria-pressed', String(option === button));
+    run(loadOverview);
+};
+document.querySelector('.workspace-nav').onclick = event => {
+    const link = event.target.closest('a');
+    if (!link) return;
+    for (const item of event.currentTarget.querySelectorAll('a')) item.removeAttribute('aria-current');
+    link.setAttribute('aria-current','location');
+};
 setInterval(() => refreshGeneration().catch(() => {}), 5000);
 submit('settings', async () => {
     const fieldsInput = Object.fromEntries(Object.keys(fields).map(key => [key, Number(find(key).value)]));
@@ -219,6 +273,17 @@ find('export-model').onclick = () => run(async () => {
     link.download = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')?.[1] || 'dino-behavior.modal';
     link.click();
     setTimeout(() => URL.revokeObjectURL(file), 1000);
+});
+find('toggle-model').onclick = () => run(async () => {
+    await request('/model/state', 'POST', JSON.stringify({frozen: !modelFrozen}));
+    await load();
+});
+submit('import-model', async () => {
+    const field = find('import-model').querySelector('input');
+    const result = await request('/model/import', 'POST', field.files[0]);
+    field.value = '';
+    await load();
+    find('model-message').textContent = `已导入 ${result.timing} 组时间基线、${result.trajectory} 组轨迹基线。`;
 });
 find('rotate').onclick = () => run(async () => {
     await request('/rotate', 'POST');

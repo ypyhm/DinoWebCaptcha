@@ -165,7 +165,7 @@ function issuePuzzle(data, now, id, ip) {
         throw fail(400, 'invalid_proof');
     }
     const rgb = query('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1')?.rgb;
-    const [board, answer] = makeBoard(row.mode, rgb, settings.scatter);
+    const [board, answer] = makeBoard(row.mode, rgb, settings.scatter, data.pixel_ratio === 2 ? 2 : 1);
     const changed = run('UPDATE challenges SET answer=? WHERE id=? AND expires>? AND answer IS NULL', JSON.stringify(answer), id, now);
     if (!changed.changes) throw fail(409, 'challenge_unavailable');
     return {mode: row.mode, ...board, behavior_enabled: settings.behavior_mode !== 0};
@@ -193,18 +193,18 @@ function issueGate(data, key, generation, id, address, now, limit, pressure) {
     } catch {
         throw fail(400, 'invalid_client_data');
     }
+    if (environment.webdriver || !environment.canvas) throw fail(403, 'browser_environment_rejected');
     const fingerprint = sha(riskIdentity.fingerprintWire(config.fingerprint_fields.map(name => environment[name]))).toString('hex');
     if (!environment.wasm && !query('SELECT sha256_compat FROM pow_compatibility WHERE id=1').sha256_compat) {
         throw fail(403, 'browser_update_required');
     }
-    const weight = 1 + 3 * Number(environment.webdriver) +
-        Number(!environment.storage && !environment.worker) + Number(!environment.canvas && !environment.webgl);
+    const weight = 1 + Number(!environment.storage && !environment.worker);
     const source = sha(secret + '|reputation|source|' + address).toString('hex');
     const device = sha(secret + '|reputation|device|' + fingerprint).toString('hex');
     if (query('SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?', id, now)) throw fail(409, 'challenge_unavailable');
     consumeLimit('fp|' + fingerprint, now, limit, weight);
     const {total} = query('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', source, device, now);
-    const difficulty = Math.min(14, Math.max(environment.wasm ? 10 : 12, 10 + Math.floor(total / 4) + Number(weight >= 4) + pressure));
+    const difficulty = Math.min(14, Math.max(environment.wasm ? 10 : 12, 10 + Math.floor(total / 4) + pressure));
     const mark = randomBytes(16).toString('hex');
     const salt = (environment.wasm ? '' : 's') + randomBytes(32).toString('hex');
     if (!run('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING', id, mark, salt, difficulty, source, device, id, now).changes) {
@@ -383,7 +383,8 @@ const server = createServer(async (request, response) => {
             const stageLimit = url === '/api/init' ? Math.ceil(ip.maximum / 2) : 24;
             consumeLimit(url.slice(5) + '|' + ip.address, now, Math.min(ip.maximum, stageLimit));
         }
-        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims','behavior_motion_models']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        for (const table of ['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims']) run('DELETE FROM ' + table + ' WHERE expires<=?', now);
+        run('DELETE FROM behavior_motion_models WHERE expires<=coalesce((SELECT frozen_at FROM behavior_model_settings WHERE id=1),?)', now);
         const secure = protectedRequest(url.slice(5), data, now, request);
         wrap = secure.wrap;
         if (ip) {

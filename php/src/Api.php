@@ -323,6 +323,7 @@ final class Api
 
     public function issueGate(string $id, object $env, int $limit, int $pressure): array
     {
+        if ($env->webdriver || !$env->canvas) throw new ApiError('browser_environment_rejected', 403);
         $wasm = $env->wasm;
         if (!$wasm && !$this->row('SELECT sha256_compat FROM pow_compatibility WHERE id=1')['sha256_compat']) {
             throw new ApiError('browser_update_required', 403);
@@ -332,12 +333,12 @@ final class Api
         }
         $parts = array_map(static fn($name) => $env->$name, self::protocol()['fingerprint_fields']);
         $fingerprint = hash('sha256', self::fingerprintWire($parts));
-        $weight = 1 + 3 * (int)$env->webdriver + (int)(!$env->storage && !$env->worker) + (int)(!$env->canvas && !$env->webgl);
+        $weight = 1 + (int)(!$env->storage && !$env->worker);
         $this->limit('fp|' . $fingerprint, $limit, $weight);
         $source = $this->sourceSubject();
         $device = hash('sha256', $this->secret . '|reputation|device|' . $fingerprint);
         $score = (int)$this->row('SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?', $source, $device, $this->now)['total'];
-        $difficulty = min(14, max($wasm ? 10 : 12, 10 + intdiv($score, 4) + (int)($weight >= 4) + $pressure));
+        $difficulty = min(14, max($wasm ? 10 : 12, 10 + intdiv($score, 4) + $pressure));
         $mark = bin2hex(random_bytes(16));
         $salt = ($wasm ? '' : 's') . bin2hex(random_bytes(32));
         $changed = $this->statement('INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING',
@@ -371,9 +372,10 @@ final class Api
                 $stageLimit = $stage === 'init' ? intdiv($api->ipLimit + 1, 2) : 24;
                 $api->limit($stage . '|' . $api->ip, min($api->ipLimit, $stageLimit));
             }
-            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims','behavior_motion_models'] as $table) {
+            foreach (['challenges', 'tokens', 'limits', 'hashwx_gates', 'reputation','challenge_scope_v9','scoped_tokens_v9','challenge_timing','behavior_bursts','behavior_training_claims'] as $table) {
                 $api->statement("DELETE FROM $table WHERE expires<=?", $api->now);
             }
+            $api->statement('DELETE FROM behavior_motion_models WHERE expires<=coalesce((SELECT frozen_at FROM behavior_model_settings WHERE id=1),?)', $api->now);
             [$id, $clear, $transportKey] = $api->open($stage, $input);
             if ($stage !== 'token') {
                 $api->statement('DELETE FROM request_load WHERE second<=?', $api->now-6);

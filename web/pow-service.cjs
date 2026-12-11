@@ -58,7 +58,7 @@ const server = createServer(async (request, response) => {
             const {makeBoard} = await import('../node/boards.mjs');
             const background = db.prepare('SELECT rgb FROM backgrounds ORDER BY random() LIMIT 1').get();
             const {scatter, behavior_mode} = db.prepare('SELECT scatter,mode AS behavior_mode FROM runtime_policy CROSS JOIN behavior_policy').get();
-            const [board, answer] = makeBoard(mode, background?.rgb, scatter);
+            const [board, answer] = makeBoard(mode, background?.rgb, scatter, url.searchParams.get('scale') === '2' ? 2 : 1);
             return reply(response,200,{board: {...board, behavior_enabled: behavior_mode !== 0},answer});
         }
         if (url.pathname === '/site' && db) {

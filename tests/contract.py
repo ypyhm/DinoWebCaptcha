@@ -123,7 +123,7 @@ def verify_contract(base, db):
     assert request(base + "/demo.html")[0] == 404
     with closing(sqlite3.connect(db)) as db_handle, db_handle:
         db_handle.execute("UPDATE demo_settings SET enabled=1")
-    assert b'id="mode"' in request(base + "/demo.html")[1]
+    assert b'id="mode-sel"' in request(base + "/demo.html")[1]
     with closing(sqlite3.connect(db)) as db_handle, db_handle:
         db_handle.execute("UPDATE demo_settings SET enabled=0")
     assert request(base + "/config.php")[0] == 404
@@ -233,7 +233,7 @@ def verify_contract(base, db):
                                          str(ROOT / "tests/hashwx-fixture.cjs"), gate["salt"],
                                          str(gate["work"]), str(int(valid))],
                                         cwd=ROOT, timeout=30, text=True).strip()
-        return {"mark": gate["mark"], "nonce": nonce}
+        return {"mark": gate["mark"], "nonce": nonce, "pixel_ratio": 2}
 
     def correct_verify(session, proof):
         with closing(sqlite3.connect(db)) as storage:
@@ -294,9 +294,10 @@ def verify_contract(base, db):
         if mode != "click":
             image = b64decode(board["image"])
             assert image[:8] == b"\x89PNG\r\n\x1a\n"
-            assert image[16:24] == bytes.fromhex("0000012c00000096")
-            visible = top_left(board["image"])
-            assert visible[2] == (45 * 3 + 247) // 4 and 90 <= visible[0] <= 95
+            if mode != "icon":
+                assert image[16:24] == bytes.fromhex("0000012c00000096")
+                visible = top_left(board["image"])
+                assert visible[2] == (45 * 3 + 247) // 4 and 90 <= visible[0] <= 95
         assert exchange(base, "puzzle", proof, session, 409)["error"] == "challenge_unavailable"
         with closing(sqlite3.connect(db)) as storage:
             expected = json.loads(storage.execute("SELECT answer FROM challenges WHERE id=?", (session[0],)).fetchone()[0])
@@ -306,8 +307,10 @@ def verify_contract(base, db):
             assert top_left(board["piece"]) == (0, 0, 0)
             assert ("bend" in board) == (mode == "slider-v2")
         if mode == "icon":
-            assert board["target_count"] == len(expected) == 3
-            assert "prompt" not in board and top_left(board["hint_strip"]) == (255, 255, 255)
+            assert board["target_count"] == len(expected) and len(expected) in (3, 4, 5)
+            assert "prompt" not in board and top_left(board["hint_strip"]) == (252, 253, 255)
+            picture = b64decode(board["image"])
+            assert int.from_bytes(picture[16:20], "big") == 600 and int.from_bytes(picture[20:24], "big") == 300
         if mode == "curve":
             assert "curve" not in board and len(expected) == 2
         app_key = APP_KEYS[mode]
@@ -428,6 +431,9 @@ def verify_contract(base, db):
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("DELETE FROM limits")
         storage.execute("DELETE FROM reputation")
+    for override in ({"webdriver": True}, {"canvas": False}):
+        assert init_for("click", active, expected=403,
+                        values=client_data() | override)["error"] == "browser_environment_rejected"
     values = client_data() | {"wasm": False}
     with closing(sqlite3.connect(db)) as storage, storage:
         storage.execute("UPDATE pow_compatibility SET sha256_compat=0")

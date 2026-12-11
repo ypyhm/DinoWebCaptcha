@@ -53,6 +53,12 @@ assert.equal(db.prepare('SELECT min(samples) AS n FROM behavior_motion_models').
 assert.equal(testRisk({...sample, stroke:zigzag}).motion_sample, '{}');
 assert.equal(testRisk({...sample, stroke:zigzag}).score, 0);
 assert.notEqual(testRisk({...sample, stroke:zigzag}, 4500, 'slider-v2').motion_sample, '{}');
+db.prepare('UPDATE behavior_model_settings SET frozen_at=?').run(now-1);
+assert.equal(claim.run('a', 'slider', 'mouse', now).changes, 0);
+db.prepare('UPDATE behavior_motion_models SET expires=?').run(now);
+assert.equal(testRisk({...sample, stroke:zigzag}).motion_sample, '{}');
+db.exec('UPDATE behavior_model_settings SET frozen_at=NULL');
+db.prepare('UPDATE behavior_motion_models SET expires=?').run(now+172800);
 db.exec("UPDATE challenge_scope_v9 SET site_key='another-shop'");
 assert.notEqual(testRisk({...sample, stroke:zigzag}).motion_sample, '{}');
 db.exec("UPDATE challenge_scope_v9 SET site_key='shop'");

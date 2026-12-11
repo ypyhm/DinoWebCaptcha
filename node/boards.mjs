@@ -1,10 +1,10 @@
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
+import { iconBoard } from './icon-boards.mjs';
 import { placeTextGlyphs, renderTextGlyphs, textCharacters, textHintCell, textHintInset } from './text-glyphs.mjs';
 
 const masks = JSON.parse(readFileSync(new URL('../shared/slider-masks.json', import.meta.url)));
-const iconNames = JSON.parse(readFileSync(new URL('../shared/icon-names.json', import.meta.url)));
 const sliderMasks = Object.values(masks);
 const W = 300;
 const H = 150;
@@ -45,7 +45,7 @@ function curveAt(points, u) {
 
 const mix = (color, target, alpha) => color.map((value, i) => Math.round(value + (target[i] - value) * alpha));
 
-export function makeBoard(mode, rgb, scatter = 0) {
+export function makeBoard(mode, rgb, scatter = 0, pixelRatio = 1) {
     if (!['slider','slider-v2','curve','text','icon'].includes(mode)) throw new Error('Unsupported mode');
     const a = randomInt(100);
     const b = randomInt(100);
@@ -147,34 +147,7 @@ export function makeBoard(mode, rgb, scatter = 0) {
             {width: hintWidth, height: textHintCell, hint: true});
         return [{image, target_count: prompt.length, hint_strip: png(hintWidth, textHintCell, hint)}, targets.map(index => positions[index])];
     }
-    const available = Object.keys(iconNames);
-    const letters = Array.from({length: 8}, () => available.splice(randomInt(available.length), 1)[0]);
-    const order = Array.from({length: 8}, (_, index) => index);
-    const targets = Array.from({length: 3}, () => order.splice(randomInt(order.length), 1)[0]);
-    const variants = letters.map(() => {
-        const angle = randomInt(-25, 26) * Math.PI / 180;
-        return {cos: Math.cos(angle), sin: Math.sin(angle), dx: randomInt(-6, 7), dy: randomInt(-6, 7),
-            scale: randomInt(78, 113) / 100, warp: randomInt(1, 4), cover: randomInt(-18, 19)};
-    });
-    const image = png(W, H, (x, y) => {
-        const index = Math.floor(y / 75) * 4 + Math.floor(x / 75);
-        const {cos, sin, dx, dy, scale, warp, cover} = variants[index];
-        const u = x % 75 - 37.5 - dx, v = y % 75 - 37.5 - dy;
-        const sx = (cos * u + sin * v) / scale + warp * Math.sin(v / 8);
-        const sy = (-sin * u + cos * v) / scale + warp * Math.cos(u / 7);
-        const on = masks[letters[index]][Math.floor(sy + 24)]?.[Math.floor(sx + 24)];
-        return on === '1' && Math.abs(sy - cover) > 0.8 ? ink : texture(x, y);
-    });
-    const hint = png(textHintInset * 2 + targets.length * textHintCell, textHintCell, (x, y) => {
-        const index = Math.floor((x - textHintInset) / textHintCell);
-        const mask = masks[letters[targets[index]]];
-        const left = (x - textHintInset) % textHintCell - 2;
-        return mask?.[y - 2]?.[left] === '1' ? ink : [255, 255, 255];
-    });
-    return [{image, target_count: targets.length, hint_strip: hint}, targets.map(index => ({
-        x: Math.floor(index % 4 * 75 + 37.5 + variants[index].dx),
-        y: Math.floor(Math.floor(index / 4) * 75 + 37.5 + variants[index].dy),
-    }))];
+    return iconBoard(png, texture, pixelRatio);
 }
 
 export function matches(mode, expected, answer) {
@@ -186,6 +159,6 @@ export function matches(mode, expected, answer) {
         const {x, y} = point ?? {};
         if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= W || y < 0 || y >= H) return false;
         const target = expected[i];
-        return (x - target.x) ** 2 + (y - target.y) ** 2 <= 25 ** 2;
+        return (x - target.x) ** 2 + (y - target.y) ** 2 <= (mode === 'icon' ? 22 : 25) ** 2;
     });
 }

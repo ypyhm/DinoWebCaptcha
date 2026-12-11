@@ -31,6 +31,7 @@ async function verify() {
         const call = (path, method, body) => fetch(base + path, {method, body, headers: {Authorization: 'Bearer ' + secret}});
         assert.equal((await fetch(base + '/settings')).status, 401);
         assert.equal((await fetch(base + '/model/export')).status, 401);
+        assert.equal((await fetch(base + '/model/import', {method:'POST'})).status, 401);
         assert.equal((await fetch(base + '/sites/credential', {method: 'POST'})).status, 401);
         const site = {site_key: 'checkout', origin: 'https://shop.example', audience: 'orders', purposes: ['pay'], allowed_modes: ['slider']};
         const first = await (await call('/sites', 'POST', JSON.stringify(site))).json();
@@ -53,22 +54,37 @@ async function verify() {
         const behaviorSnapshot = await (await call('/settings', 'GET')).json();
         assert.equal(behaviorSnapshot.settings.behavior_mode, 1);
         assert.deepEqual(behaviorSnapshot.behavior, {assessed: 7, elevated: 3, retried: 1});
+        const overview = await (await call('/overview?period=1')).json();
+        assert.deepEqual(overview.series.map(({assessed, elevated, retried}) => [assessed,elevated,retried]), [[7,3,1]]);
+        assert.equal(overview.apps, 2);
+        assert.equal((await call('/overview?period=99')).status, 400);
         db.prepare('INSERT INTO behavior_models VALUES(?,?,?,?,?,?,?,?,?)')
             .run('checkout', 'slider', 'mouse', 32, 4300, 910, 900, 200, Math.floor(Date.now()/1000));
         db.prepare('INSERT INTO behavior_models VALUES(?,?,?,?,?,?,?,?,?)')
             .run('account', 'text', 'touch', 2, 6500, 1800, 1900, 500, Math.floor(Date.now()/1000));
         assert.deepEqual((await (await call('/settings', 'GET')).json()).learning, {cohorts: 2, ready: 1, samples: 34});
-        db.prepare('INSERT INTO behavior_motion_models VALUES(?,?,?,?,?,?,?)')
-            .run('checkout', 'slider', 'pause_ratio', 32, 0.1, 0.08, Math.floor(Date.now()/1000) + 60);
+        for (const metric of ['pause_ratio','retrace_ratio','speed_variation','vertical_ratio']) {
+            db.prepare('INSERT INTO behavior_motion_models VALUES(?,?,?,?,?,?,?)')
+                .run('checkout', 'slider', metric, 32, 0.1, 0.08, Math.floor(Date.now()/1000) + 60);
+        }
         assert.deepEqual((await (await call('/settings', 'GET')).json()).trajectoryLearning, {cohorts: 1, ready: 1, samples: 32});
         const exported = await call('/model/export');
         assert.match(exported.headers.get('content-disposition'), /\.modal"/);
         const model = await exported.json();
         assert.equal(model.format, 'dinowebcaptcha.behavior-model');
         assert.equal(model.version, 2);
-        assert.deepEqual(model.trajectoryCohorts.map(row => [row.metric, row.samples, row.center]), [['pause_ratio', 32, 0.1]]);
+        assert.equal(model.trajectoryCohorts.length, 4);
         assert.equal(model.cohorts.length, 2);
         assert.ok(model.cohorts.every(cohort => !('source' in cohort) && !('device' in cohort)));
+        const frozen = await (await call('/model/state','POST','{"frozen":true}')).json();
+        assert.ok(Number.isInteger(frozen.frozenAt));
+        const bad = {...model, trajectoryCohorts:model.trajectoryCohorts.slice(1)};
+        assert.equal((await call('/model/import','POST',JSON.stringify(bad))).status, 400);
+        db.exec("UPDATE behavior_motion_models SET center=.5");
+        assert.deepEqual(await (await call('/model/import','POST',JSON.stringify(model))).json(), {timing:2,trajectory:1});
+        assert.equal(db.prepare('SELECT max(center) AS value FROM behavior_motion_models').get().value, .1);
+        assert.equal((await (await call('/settings')).json()).frozenAt, frozen.frozenAt);
+        assert.deepEqual(await (await call('/model/state','POST','{"frozen":false}')).json(), {frozenAt:null});
         assert.equal((await call('/settings', 'POST', JSON.stringify({demo_enabled: 1}))).status, 400);
         assert.equal((await call('/settings', 'POST', JSON.stringify({rotation_minutes: 15, lead_minutes: 2,
             obfuscation: 'light', outside_limit: 7, scatter: 4, chunk_count: 3, self_defending: 1, string_calls: 0}))).status, 200);

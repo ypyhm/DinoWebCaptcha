@@ -5,7 +5,9 @@
 <title>DinoCaptcha 管理</title>
 <style>
 :root{color-scheme:light;font:16px/1.5 system-ui,sans-serif;color:#17283e;background:#f3f7fb}
-body{max-width:68rem;margin:2rem auto;padding:0 1rem}
+body{margin:0}
+main{max-width:92rem;margin:auto;padding:0 1.5rem 2rem}
+main>header{min-height:4.6rem;margin-bottom:1rem;border-bottom:1px solid #d2deeb}
 h1,h2,h3,p{margin:0} h1,h2,h3{line-height:1.2}
 header,.actions{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
 section,#login{background:white;margin:1rem 0;padding:1.2rem;border:1px solid #c8d5e4;border-radius:.7rem}
@@ -27,14 +29,56 @@ button:disabled{opacity:.5;cursor:wait}
 #backgrounds{list-style:none;padding:0;display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
 #backgrounds li{padding:.65rem;border:1px solid #d3deea;border-radius:.35rem}
 #backgrounds img{width:100%;height:auto;display:block;border-radius:.25rem;margin:.4rem 0}
+.workspace{display:grid;grid-template-columns:13rem minmax(0,1fr);gap:1.5rem}
+.workspace-nav{display:grid;align-content:start;gap:.35rem;padding:.8rem;position:sticky;top:1rem;align-self:start;background:#fff;border:1px solid #d4dfee;border-radius:.65rem}
+.workspace-nav a{color:#334f70;font-weight:550;font-size:.94rem;text-decoration:none;padding:.65rem .85rem;border-radius:.35rem}
+.workspace-nav a:hover,.workspace-nav a[aria-current]{background:#e9f1fc;color:#194b82}
+.workspace section{scroll-margin-top:1rem}
+.overview{margin-top:0}
+.overview-controls{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+.overview-controls button[aria-pressed=true]{background:#174876;color:white}
+.overview-controls output{color:#46627b;font-size:.85rem}
+.trend-list{display:grid;grid-template-columns:repeat(var(--days,7),minmax(0,1fr));gap:3px;align-items:end;min-height:9rem;padding:1rem 0 0}
+.trend-day{display:grid;grid-template-rows:6rem 1.4rem;align-items:end;text-align:center;font-size:.68rem;color:#46627b}
+.trend-day span{display:block;height:var(--value);background:#4a80c1;border-radius:.18rem .18rem 0 0;min-height:1px}
+.overview small{color:#46627b}
+@media(max-width:760px){main{padding-inline:.8rem}.workspace{grid-template-columns:minmax(0,1fr);gap:.7rem}.workspace-nav{display:flex;flex-wrap:wrap;position:static}.workspace-nav a{padding:.4rem .6rem}.trend-day{font-size:.56rem}}
+.model-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.75rem;margin:.8rem 0}
+.model-summary div{padding:.8rem;background:#f3f7fb;border:1px solid #dbe6f2;border-radius:.4rem}
+.model-summary dt{font-size:.85rem;color:#46627b}
+.model-summary dd{margin:.25rem 0 0;font-size:1.15rem;font-weight:650}
+.model-state{padding:.3rem .55rem;background:#e5f2e9;color:#24583c;border-radius:.3rem;font-size:.85rem}
+.model-state[data-frozen]{background:#fff3d8;color:#704d15}
+.model-help{color:#46627b;font-size:.86rem;margin:.8rem 0}
+.model-import{margin-top:1rem;padding-top:1rem;border-top:1px solid #dbe6f2}
 [hidden]{display:none!important}
 </style>
 <main>
 <header><h1>DinoWebCaptcha 管理</h1><button id="logout" type="button" hidden>退出</button></header>
 <form id="login"><label>管理密钥 <input type="password" id="secret" required autocomplete="current-password"></label><button>读取配置</button></form>
 <p id="status" role="status"></p>
-<div id="panel" hidden>
-<section><h2>应用管理</h2>
+<div id="panel" class="workspace" hidden>
+<nav class="workspace-nav" aria-label="控制台"><a href="#overview" aria-current="location">全站概述</a><a href="#apps">应用</a><a href="#model">行为模型</a><a href="#delivery">JS 换代</a><a href="#runtime">运行配置</a><a href="#images">题图</a></nav>
+<div>
+<section id="overview" class="overview">
+<h2>全站概述</h2>
+<dl class="model-summary">
+<div><dt>已登记应用</dt><dd id="overview-apps"></dd></div>
+<div><dt>行为评估</dt><dd id="overview-assessed"></dd></div>
+<div><dt>识别到风险信号</dt><dd id="overview-elevated"></dd></div>
+<div><dt>要求重新验证</dt><dd id="overview-retried"></dd></div>
+</dl>
+<div class="overview-controls" id="overview-controls">
+<button type="button" data-period="1" aria-pressed="false">今天</button>
+<button type="button" data-period="yesterday" aria-pressed="false">昨天</button>
+<button type="button" data-period="7" aria-pressed="true">7 天</button>
+<button type="button" data-period="30" aria-pressed="false">30 天</button>
+<output id="overview-range"></output>
+</div>
+<div id="overview-trend" class="trend-list" aria-label="每日行为评估趋势" role="group"></div>
+<small>时间范围按 UTC 自然日统计。</small>
+</section>
+<section id="apps"><h2>应用管理</h2>
 <form id="site-form">
 <label>已登记应用 <select id="site-select"><option value="">新建应用</option></select></label>
 <label>Site Key <input name="site_key" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}" placeholder="signup-web"></label>
@@ -51,11 +95,28 @@ button:disabled{opacity:.5;cursor:wait}
 </form>
 <label id="app-secret-row" hidden><span id="app-secret-label"></span> <input id="app-secret" readonly autocomplete="off" spellcheck="false"></label>
 </section>
-<section><h2>JS 换代</h2>
+<section id="model">
+<header><h2>行为模型</h2><span class="model-state" id="model-state"></span></header>
+<dl class="model-summary">
+<div><dt>时间基线</dt><dd id="timing-model-count"></dd></div>
+<div><dt>轨迹基线</dt><dd id="trajectory-model-count"></dd></div>
+<div><dt>最近七天评估</dt><dd id="behavior-assessed"></dd></div>
+<div><dt>最近七天要求换题</dt><dd id="behavior-retries"></dd></div>
+</dl>
+<p id="behavior-learning" class="model-help"></p>
+<p class="model-help">冻结后继续使用当前基线，不采集新训练样本。导入会覆盖文件中的同名基线组，应用须已登记。</p>
+<div class="actions"><button type="button" id="toggle-model"></button><button type="button" id="export-model">导出 .modal</button></div>
+<form id="import-model" class="model-import">
+<label>选择模型文件 <input type="file" accept=".modal,application/json" required></label>
+<button type="submit">导入模型</button>
+<p id="model-message" role="status"></p>
+</form>
+</section>
+<section id="delivery"><h2>JS 换代</h2>
 <p id="generation" aria-live="polite"></p>
 <div class="actions"><button id="rotate" type="button">立即换代</button><button id="refresh" type="button">刷新状态</button></div>
 </section>
-<section><h2>运行配置</h2>
+<section id="runtime"><h2>运行配置</h2>
 <form id="settings">
 <fieldset><legend>周期和混淆</legend><div class="fields" id="rotation-fields"></div>
 <label>混淆配置 <select id="obfuscation"><option value="original">原版</option><option value="light">轻量</option></select></label>
@@ -64,22 +125,21 @@ button:disabled{opacity:.5;cursor:wait}
 <label><input type="checkbox" id="string_calls">字符串调用转换（函数法）</label></fieldset>
 <fieldset><legend>风控与题图</legend><div class="fields" id="risk-fields"></div>
 <label>行为风控 <select id="behavior-mode"><option value="0">关闭</option><option value="1">仅观察</option><option value="2">自适应</option></select></label>
-<p id="behavior-totals"></p>
-<p id="behavior-learning"></p>
-<button type="button" id="export-model">导出模型 (.modal)</button>
+<p class="model-help">服务端拒绝报告 WebDriver 自动化或无法创建 2D Canvas 的浏览器。</p>
 <label><input type="checkbox" id="demo-enabled">开启在线演示页</label>
 <label><input type="checkbox" id="sha256_compat">允许无 WebAssembly 浏览器使用 SHA-256</label>
 <label><input type="checkbox" id="ipnet_enabled">启用 IPNet 免费地区查询</label>
 <label><input type="checkbox" id="noncommercial">确认仅用于非商用，并允许发送访客公网 IP</label></fieldset>
 <button>保存配置</button>
 </form></section>
-<section><h2>题图背景</h2>
+<section id="images"><h2>题图背景</h2>
 <form id="upload"><label>本地 PNG 或 JPEG <input type="file" accept="image/png,image/jpeg" required></label><button>上传背景</button></form>
 <hr>
 <form id="generate"><label>智谱图像 API Key <input type="password" placeholder="留空使用服务端配置"></label>
 <label>图像提示词 <input type="text" maxlength="300" placeholder="可选"></label><button>生成一张背景</button></form>
 <p id="background-count"></p><ul id="backgrounds"></ul>
 </section>
+</div>
 </div>
 </main>
 <script src="/panel.js" defer></script>

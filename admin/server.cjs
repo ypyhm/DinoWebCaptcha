@@ -11,6 +11,7 @@ const {DatabaseSync} = require('node:sqlite');
 const {PNG} = require('pngjs');
 const jpeg = require('jpeg-js');
 const {createLookup} = require('./ipnet.cjs');
+const {modelState, setFrozen, exportModel, importModel} = require('./behavior-model.cjs');
 
 const root = join(__dirname, '..');
 const file = process.env.DINO_DB && resolve(process.env.DINO_DB);
@@ -198,23 +199,37 @@ createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; frame-ancestors 'none'");
-    const path = new URL(req.url, 'http://localhost').pathname;
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
     if (req.method === 'GET' && (path === '/' || path === '/panel.js')) {
         res.writeHead(200, {'Content-Type': path === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8'});
         return res.end(path === '/' ? page : script);
     }
     if (!timingSafeEqual(digest(req.headers.authorization ?? ''), digest('Bearer ' + secret))) return json(res, 401, {error: '管理密钥无效'});
     try {
+        if (req.method === 'GET' && path === '/overview') {
+            const period = url.searchParams.get('period') ?? '7';
+            if (!['1','yesterday','7','30'].includes(period)) throw fail(400, '无效统计范围');
+            const end = Math.floor(Date.now()/86400000) - Number(period === 'yesterday');
+            const days = period === 'yesterday' ? 1 : Number(period);
+            const start = end - days + 1;
+            const series = db.prepare('SELECT day,assessed,elevated,retried FROM behavior_daily WHERE day BETWEEN ? AND ? ORDER BY day').all(start,end);
+            const apps = db.prepare('SELECT count(*) AS total FROM captcha_sites').get().total;
+            return json(res, 200, {apps, start, end, series});
+        }
         if (req.method === 'GET' && path === '/generation') return json(res, 200, generationStatus());
         if (req.method === 'GET' && path === '/model/export') {
-            const exportedAt = new Date().toISOString();
-            const cohorts = db.prepare(`SELECT site_key, challenge_mode, input, samples, elapsed_center, elapsed_deviation,
-                first_center, first_deviation, updated FROM behavior_models ORDER BY site_key,challenge_mode,input`).all();
-            const trajectoryCohorts = db.prepare(`SELECT site_key, challenge_mode, metric, samples, center, deviation, expires
-                FROM behavior_motion_models WHERE expires>? ORDER BY site_key,challenge_mode,metric`).all(Math.floor(Date.now()/1000));
+            const model = exportModel(db);
             res.writeHead(200, {'Content-Type': 'application/octet-stream',
-                'Content-Disposition': 'attachment; filename="dino-behavior-' + exportedAt.slice(0,10) + '.modal"'});
-            return res.end(JSON.stringify({format: 'dinowebcaptcha.behavior-model', version: 2, exportedAt, cohorts, trajectoryCohorts}, null, 2) + '\n');
+                'Content-Disposition': 'attachment; filename="dino-behavior-' + model.exportedAt.slice(0,10) + '.modal"'});
+            return res.end(JSON.stringify(model) + '\n');
+        }
+        if (req.method === 'POST' && path === '/model/import') {
+            return json(res, 200, importModel(db, parse(await body(req, 2 * 1024 * 1024))));
+        }
+        if (req.method === 'POST' && path === '/model/state') {
+            const {frozen} = parse(await body(req, 512)) ?? {};
+            return json(res, 200, {frozenAt: setFrozen(db, frozen)});
         }
         if (req.method === 'GET' && path === '/sites') return json(res, 200, {sites: db.prepare(`
             SELECT captcha_sites.*, captcha_app_credentials.site_key IS NOT NULL AS has_secret
@@ -234,14 +249,16 @@ createServer(async (req, res) => {
             settings.demo_enabled = db.prepare('SELECT enabled FROM demo_settings WHERE id=1').get().enabled;
             const behavior = db.prepare(`SELECT coalesce(sum(assessed),0) AS assessed, coalesce(sum(elevated),0) AS elevated,
                 coalesce(sum(retried),0) AS retried FROM behavior_daily WHERE day>=?`).get(Math.floor(Date.now()/86400000)-6);
+            const frozenAt = modelState(db);
+            const modelTime = frozenAt ?? Math.floor(Date.now()/1000);
             const learning = db.prepare(`SELECT count(*) AS cohorts, count(CASE WHEN samples>=32 THEN 1 END) AS ready,
-                coalesce(sum(samples),0) AS samples FROM behavior_models WHERE updated>?`).get(Math.floor(Date.now()/1000)-172800);
+                coalesce(sum(samples),0) AS samples FROM behavior_models WHERE updated>?`).get(modelTime-172800);
             const trajectoryLearning = db.prepare(`SELECT count(*) AS cohorts, count(CASE WHEN samples>=32 THEN 1 END) AS ready,
                 coalesce(sum(samples),0) AS samples FROM (SELECT min(samples) AS samples FROM behavior_motion_models
-                WHERE expires>? GROUP BY site_key,challenge_mode)`).get(Math.floor(Date.now()/1000));
+                WHERE expires>? GROUP BY site_key,challenge_mode)`).get(modelTime);
             const backgrounds = db.prepare('SELECT id,created FROM backgrounds ORDER BY id DESC').all();
             Object.assign(settings, db.prepare('SELECT chunk_count,self_defending,string_calls FROM chunk_build_settings WHERE id=1').get());
-            return json(res, 200, {settings, behavior, learning, trajectoryLearning, ...generationStatus(), backgrounds});
+            return json(res, 200, {settings, behavior, learning, trajectoryLearning, frozenAt, ...generationStatus(), backgrounds});
         }
         if (req.method === 'POST' && path === '/settings') {
             if (saveSettings(parse(await body(req, 8192)))) startRotation();

@@ -2,6 +2,7 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
   SELECT ?1, CASE WHEN length(?2) <= 1400 AND json_valid(?2) THEN ?2 ELSE '{}' END, ?3, ?4, ?5
 ), context AS (
   SELECT inputs.*, s.site_key, p.mode AS policy,
+         coalesce(ms.frozen_at,inputs.now) AS model_time,
          json_extract(signals,'$.input') AS modality,
          json_extract(signals,'$.elapsed') AS elapsed,
          json_extract(signals,'$.first_ms') AS first_ms,
@@ -11,6 +12,7 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
          (SELECT coalesce(sum(score),0) FROM reputation WHERE subject IN (g.source,g.device) AND expires>inputs.now) AS prior
     FROM inputs JOIN challenge_timing t USING(id) JOIN hashwx_gates g USING(id) JOIN challenge_scope_v9 s USING(id)
     CROSS JOIN behavior_policy p
+    CROSS JOIN behavior_model_settings ms
    WHERE p.id=1 AND p.mode<>0
 ), checked AS (
   SELECT *, wall BETWEEN 180 AND 750 AS fast,
@@ -62,7 +64,7 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
          profile,
          (SELECT count(*) FROM json_each(profile) metric JOIN behavior_motion_models b ON b.metric=metric.key
            WHERE b.site_key=c.site_key AND b.challenge_mode=c.challenge_mode AND b.samples>=32
-             AND b.expires>c.now AND abs(metric.value-b.center)>3.0*b.deviation)>=2 AS motion_outlier,
+             AND b.expires>c.model_time AND abs(metric.value-b.center)>3.0*b.deviation)>=2 AS motion_outlier,
          coalesce(valid AND json_extract(signals,'$.trusted')=0 AND json_extract(signals,'$.synthetic')>0,0) AS synthetic,
          coalesce(valid AND (elapsed>wall+1200 OR (stats.clean=stats.segments AND stats.duration>elapsed+250)),0) AS inconsistent,
          coalesce(stats.segments>=10 AND stats.clean=stats.segments AND stats.horizontal>=220
@@ -79,7 +81,7 @@ WITH inputs(id, signals, source, now, challenge_mode) AS (
          coalesce(valid AND has_first AND m.samples>=32
            AND first_ms<max(60,min(m.first_center*0.60,m.first_center-3.0*m.first_deviation)),0) AS early_start
     FROM checked c LEFT JOIN behavior_models m ON m.site_key=c.site_key AND m.challenge_mode=c.challenge_mode
-      AND m.input=c.modality AND m.updated>c.now-172800
+      AND m.input=c.modality AND m.updated>c.model_time-172800
     CROSS JOIN motion_stats stats CROSS JOIN motion_features
 ), evaluated AS (
   SELECT *,

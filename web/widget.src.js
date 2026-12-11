@@ -56,6 +56,7 @@
         mode_not_allowed: '当前验证方式未启用',
         invalid_proof: '工作量校验失败，请重试',
         browser_update_required: '请更新浏览器',
+        browser_environment_rejected: '当前浏览器环境异常，无法验证',
         challenge_unavailable: '题目已过期，请换题',
         generation_expired: '验证资源已换代，请刷新页面',
         rate_limited: '请求过于频繁，请稍后再试',
@@ -392,11 +393,13 @@
 
         async __MN_render__(board, container, signal, behavior, canSubmit) {
             const canvas = document.createElement('canvas');
-            canvas.width = 300;
-            canvas.height = 150;
+            const scale = board.mode === 'icon' ? 2 : 1;
+            canvas.width = 300 * scale;
+            canvas.height = 150 * scale;
             canvas.setAttribute('aria-label', '验证码题图');
             canvas.setAttribute('data-dino-part', 'board');
             const context = canvas.getContext('2d');
+            if (scale === 2) context.scale(scale, scale);
             const background = new Image();
             background.src = 'data:image/png;base64,' + board.image;
             const piece = board.piece ? new Image() : null;
@@ -423,7 +426,7 @@
             const clicks = [];
             if (board.mode === 'text' || board.mode === 'icon') {
                 const targetCount = board.target_count;
-                context.drawImage(background, 0, 0);
+                context.drawImage(background, 0, 0, 300, 150);
                 behavior.bind(canvas, 'click', event => {
                     const rect = canvas.getBoundingClientRect();
                     const x = Math.max(0, Math.min(299, Math.floor((event.clientX - rect.left) * 300 / rect.width)));
@@ -432,7 +435,7 @@
                     if (mark >= 0) clicks.splice(mark, 1);
                     else if (clicks.length === targetCount) return false;
                     else clicks.push({x, y});
-                    context.drawImage(background, 0, 0);
+                    context.drawImage(background, 0, 0, 300, 150);
                     for (const [index, point] of clicks.entries()) {
                         context.beginPath();
                         context.arc(point.x, point.y, 9, 0, 2 * Math.PI);
@@ -617,7 +620,7 @@
                     const session = {id: init.id, key};
                     status.textContent = '正在检查验证请求…';
                     const nonce = await solveHashwx(url, init, signal);
-                    const board = await methods.__MN_post__(url, 'puzzle', {mark: init.mark, nonce}, signal, session);
+                    const board = await methods.__MN_post__(url, 'puzzle', {mark: init.mark, nonce, pixel_ratio:2}, signal, session);
                     if (signal.aborted) return;
                     panel.setAttribute('data-dino-mode', board.mode);
                     content.setAttribute('data-dino-frame', board.mode);

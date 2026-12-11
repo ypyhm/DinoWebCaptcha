@@ -223,7 +223,7 @@ def puzzle(db, data, now, challenge_id, risk):
     if not valid:
         record_reputation(db, gate, 3, now)
         raise ApiError(400, "invalid_proof")
-    status, prepared = pow_request("board", mode=row["mode"])
+    status, prepared = pow_request("board", mode=row["mode"], scale="2" if data.get("pixel_ratio") == 2 else "1")
     if status != 200:
         raise ApiError(503,"unavailable")
     board, answer = prepared["board"], prepared["answer"]
@@ -258,17 +258,19 @@ def issue_gate(db, data, key, generation, challenge_id, address, now, limit, pre
     if (any(type(env.get(name)) is not bool for name in CONFIG["environment_probes"])
             or not all(scalar(value) or (isinstance(value, list) and len(value) <= 8 and all(map(scalar, value))) for value in parts)):
         raise ApiError(400, "invalid_client_data")
+    if env["webdriver"] or not env["canvas"]:
+        raise ApiError(403, "browser_environment_rejected")
     fingerprint = digest(fingerprint_wire(parts))
     if not env["wasm"] and not db.execute("SELECT sha256_compat FROM pow_compatibility WHERE id=1").fetchone()[0]:
         raise ApiError(403, "browser_update_required")
-    weight = 1 + 3 * env["webdriver"] + (not env["storage"] and not env["worker"]) + (not env["canvas"] and not env["webgl"])
+    weight = 1 + (not env["storage"] and not env["worker"])
     source = digest(SECRET + "|reputation|source|" + address)
     device = digest(SECRET + "|reputation|device|" + fingerprint)
     if db.execute("SELECT mark,salt,difficulty,source,device FROM hashwx_gates WHERE id=? AND expires>?", (challenge_id, now)).fetchone():
         raise ApiError(409, "challenge_unavailable")
     consume_limit(db, "fp|" + fingerprint, now, limit, weight)
     total, = db.execute("SELECT coalesce(sum(score),0) AS total FROM reputation WHERE subject IN (?,?) AND expires>?", (source, device, now)).fetchone()
-    difficulty = min(14, max(10 if env["wasm"] else 12, 10 + total // 4 + (weight >= 4) + pressure))
+    difficulty = min(14, max(10 if env["wasm"] else 12, 10 + total // 4 + pressure))
     mark, salt = token_hex(16), ("" if env["wasm"] else "s") + token_hex(32)
     changed = db.execute("INSERT INTO hashwx_gates SELECT ?,?,?,?,?,?,expires FROM challenges WHERE id=? AND expires>? AND answer IS NULL ON CONFLICT(id) DO NOTHING",
                          (challenge_id, mark, salt, difficulty, source, device, challenge_id, now))
@@ -464,8 +466,9 @@ def process(environ):
             consume_limit(db, "ip|" + risk[0], now, risk[1])
             stage_limit = (risk[1] + 1) // 2 if path == "/api/init" else 24
             consume_limit(db, path[5:] + "|" + risk[0], now, min(risk[1], stage_limit))
-        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims","behavior_motion_models"):
+        for table in ("challenges","tokens","limits","hashwx_gates","reputation","challenge_scope_v9","scoped_tokens_v9","challenge_timing","behavior_bursts","behavior_training_claims"):
             db.execute("DELETE FROM " + table + " WHERE expires<=?", (now,))
+        db.execute("DELETE FROM behavior_motion_models WHERE expires<=coalesce((SELECT frozen_at FROM behavior_model_settings WHERE id=1),?)", (now,))
         challenge_id, clear, wrap, transport_key = protect(db, path[5:], data, now, environ.get("HTTP_AUTHORIZATION", ""))
         try:
             if path != "/api/token":
